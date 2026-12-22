@@ -34,6 +34,11 @@ async function main() {
   const game = new Game(renderer, ui);
   ui.game = game;
 
+  // ================= 设置 =================
+  const SET_KEY = 'lunar_settings';
+  try { Object.assign(game.settings, JSON.parse(localStorage.getItem(SET_KEY) || '{}') || {}); } catch (e) { }
+  game.applySettings();
+
   // FPS
   let frames = 0, fpsT = performance.now();
   setInterval(() => { game.fps = Math.round(frames / ((performance.now() - fpsT) / 1000)); frames = 0; fpsT = performance.now(); }, 1000);
@@ -61,7 +66,18 @@ async function main() {
 
   $('btnSkyView').onclick = () => game.toggleSkyView();
   $('skyBack').onclick = () => game.toggleSkyView(false);
-  $('btnNew').onclick = () => { game.audio.init(); ui.show('map'); };
+  $('btnNew').onclick = () => {
+    game.audio.init();
+    const old = game.loadSave();
+    if (!old) { ui.show('map'); return; }
+    const os = SITES.find(x => x.id === old.siteId);
+    const mins = Math.floor((old.met || 0) / 60);
+    ui.modal('开始新任务？', `当前存档：${os ? os.name : old.siteId}，任务用时 ${mins} 分钟。\n\n开始新任务会覆盖主存档；旧存档会自动保留为备份（主存档损坏时才回退读取）。`, [
+      { label: '取消', cb: () => { } },
+      { label: '覆盖并继续', primary: true, cb: () => ui.show('map') }
+    ]);
+  };
+  $('btnSettings').onclick = () => { game.audio.init(); ui.renderSettings(); };
   $('btnContinue').onclick = async () => {
     if (!save) return;
     game.audio.init();
@@ -134,7 +150,7 @@ async function main() {
       ${num('cTemp','体温 °C',c.temp??21)}
       ${num('cDmg','宇航服 %',c.dmg??100)}
       ${num('cJet','喷气燃料 %',c.jet??100)}
-      ${num('cScale','时间倍速',c.timeScale??30)}
+      ${num('cScale','时间倍速（1=真实时间）',c.timeScale??1)}
       <div style="display:flex;gap:16px;margin:12px 0;flex-wrap:wrap">
         <label><input type="checkbox" id="cInfO2" ${c.infO2?'checked':''}> 无限氧气</label>
         <label><input type="checkbox" id="cInfPw" ${c.infPw?'checked':''}> 无限电量</label>
@@ -158,7 +174,7 @@ async function main() {
     el.querySelector('#cApply').onclick = () => {
       const cfg = game.cheatCfg = {
         o2: val('cO2',100), pw: val('cPw',100), temp: val('cTemp',21), dmg: val('cDmg',100), jet: val('cJet',100),
-        timeScale: Math.max(1, val('cScale',30)), infO2: el.querySelector('#cInfO2').checked,
+        timeScale: Math.max(1, val('cScale',1)), infO2: el.querySelector('#cInfO2').checked,
         infPw: el.querySelector('#cInfPw').checked, god: el.querySelector('#cGod').checked
       };
       localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
@@ -205,6 +221,14 @@ async function main() {
     scan: () => game.scan(),
     craft: (id) => game.craft(id),
     build: (t) => game.build(t),
+    startPlacement: (t) => game.startPlacement(t),
+    rotatePlacement: () => game.rotatePlacement(),
+    confirmPlacement: () => game.confirmPlacement(),
+    cancelPlacement: () => game.cancelPlacement(),
+    sleep: () => game.sleep(),
+    settings: game.settings,
+    saveSettings: () => game.saveSettings(),
+    objectiveTarget: () => game.objectiveTarget(),
     use: (k) => game.useItem(k),
     addItem: (k, n = 1) => game.addItem(k, n),
     phase: (p) => { game.state.phase = p; },
@@ -213,7 +237,12 @@ async function main() {
       const W = game.world;
       W.playerPos.x = x; W.playerPos.z = z; W.playerPos.y = W.heightAt(x, z);
     },
-    state: () => game.state
+    state: () => game.state,
+    // 测试/调试：按固定步长推进模拟（不依赖渲染帧率）
+    tick: (sec, step = 0.05) => {
+      const n = Math.max(1, Math.round(sec / step));
+      for (let i = 0; i < n; i++) { if (!game.paused) game.update(step); game.world.update(step); }
+    }
   };
 
   window.addEventListener('error', e => console.error('ERR', e.message));

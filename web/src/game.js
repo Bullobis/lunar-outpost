@@ -19,18 +19,26 @@ function loadImage(url) {
 
 // ---------- 音效 ----------
 class Audio {
-  constructor() { this.on = true; this.ctx = null; }
+  constructor() { this.on = true; this.ctx = null; this.volume = .8; }
   init() {
     if (this.ctx) return;
-    try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { this.ctx = null; }
+    try {
+      const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.master = ctx.createGain(); this.master.gain.value = this.volume; this.master.connect(ctx.destination);
+    } catch (e) { this.ctx = null; }
   }
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.master) this.master.gain.value = this.volume;
+  }
+  out() { return this.master || (this.ctx && this.ctx.destination); }
   tone(f, dur, type = 'sine', gain = .05, slide = 0) {
     if (!this.on || !this.ctx) return;
     const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.type = type; o.frequency.setValueAtTime(f, t);
     if (slide) o.frequency.linearRampToValueAtTime(f + slide, t + dur);
     g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    o.connect(g).connect(this.ctx.destination); o.start(t); o.stop(t + dur + .02);
+    o.connect(g).connect(this.out()); o.start(t); o.stop(t + dur + .02);
   }
   noise(dur = .12, gain = .05, freq = 900) {
     if (!this.on || !this.ctx) return;
@@ -40,7 +48,7 @@ class Audio {
     const src = ctx.createBufferSource(); src.buffer = buf;
     const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq;
     const g = ctx.createGain(); g.gain.value = gain;
-    src.connect(f).connect(g).connect(ctx.destination); src.start();
+    src.connect(f).connect(g).connect(this.out()); src.start();
   }
   click() { this.tone(620, .05, 'square', .02); }
   step() { this.noise(.09, .035, 700 + Math.random() * 300); }
@@ -55,7 +63,7 @@ class Audio {
     const ctx = this.ctx, o = ctx.createOscillator(), g = ctx.createGain(), o2 = ctx.createOscillator();
     o.type = 'sine'; o.frequency.value = 62; o2.type = 'sine'; o2.frequency.value = 118;
     g.gain.value = .012;
-    o.connect(g); o2.connect(g); g.connect(ctx.destination); o.start(); o2.start();
+    o.connect(g); o2.connect(g); g.connect(this.out()); o.start(); o2.start();
     this.hum = true;
   }
 }
@@ -68,6 +76,9 @@ export class Game {
     this.world = new World(renderer);
     this.audio = new Audio();
     this.state = this.newState();
+    this.settings = { quality: 'high', volume: 80, sens: 1, invertY: false, uiOpacity: 1 };
+    this.placing = null;
+    this.simOffset = 0;
     this.keys = {};
     this.joy = { x: 0, y: 0, active: false };
     this.look = { dragging: false, x: 0, y: 0, id: null };
@@ -88,7 +99,7 @@ export class Game {
       flags: { o2refill: false, nightIn: false, nightDone: false, target: false, returned: false, complete: false },
       hp: { o2: 100, pw: 100, temp: 20, dmg: 100, jet: 100 },
       base: { power: 0, storage: 0 },
-      missions: [], craftQueue: [], timeScale: 30,
+      missions: [], craftQueue: [], timeScale: 1, simOffset: 0, tsVer: 2,
       rover: null, inRover: false, equip: {},
       savedAt: 0
     };
@@ -107,10 +118,18 @@ export class Game {
 
   async startSite(siteId, save = null) {
     const site = SITES.find(s => s.id === siteId);
+    // 开始新任务前备份旧存档（单槽主存档 + 上一个存档备份）
+    if (!save) { try { const prev = localStorage.getItem('lunar_save'); if (prev) localStorage.setItem('lunar_save_prev', prev); } catch (e) { } }
     this.state = save || this.newState();
     if (!Number.isFinite(this.state.met)) this.state.met = 0;
     if (!Number.isFinite(this.state.phase)) this.state.phase = .3;
-    if (!Number.isFinite(this.state.timeScale)) this.state.timeScale = 1;
+    // v2.4 旧存档的 timeScale=30 只是时钟显示倍数，迁移为真实时间 1×
+    if (!save || !this.state.tsVer) { if (!Number.isFinite(this.state.timeScale) || this.state.timeScale === 30) this.state.timeScale = 1; this.state.tsVer = 2; }
+    if (!Number.isFinite(this.state.timeScale) || this.state.timeScale <= 0) this.state.timeScale = 1;
+    if (!Number.isFinite(this.state.simOffset)) this.state.simOffset = 0;
+    this.simOffset = this.state.simOffset;
+    this.world.simOffsetMs = this.simOffset;
+    this.placing = null;
     this.state.siteId = siteId; this.state.site = site;
     this.state.missions = this.state.missions.length ? this.state.missions : MISSION_TEMPLATES(site).map(m => ({ ...m, done: false, prog: 0 }));
     this.ui.setLoading('装载真实高程…');
@@ -138,6 +157,7 @@ export class Game {
     this.audio.init(); this.audio.ambient();
     this.ui.toast(`已着陆：${site.name} · ${site.lat.toFixed(2)}° ${site.lon.toFixed(2)}°`, 'good');
     this.paused = false;
+    this.applySettings();
     this.save();
     return site;
   }
@@ -151,8 +171,10 @@ export class Game {
   restoreWorld(save) {
     // 建筑
     for (const b of save.buildings || []) {
-      const it = this.world.addBuilding(b.type, b.x, b.z, b.rot);
-      if (b.type === 'rover') this.state.rover = this.world.rover;
+      if (b.type === 'rover') {
+        const r = this.world.addRover(b.x, b.z, b.rot);
+        this.state.rover = { x: r.x, z: r.z, rot: r.rot };
+      } else this.world.addBuilding(b.type, b.x, b.z, b.rot);
     }
     // 已采集节点
     for (const n of this.world.nodes) {
@@ -175,16 +197,50 @@ export class Game {
     if (this.mode !== 'surface') return;
     if (!this.paused) { try { this.update(dt); } catch (e) { console.error('update error', e); } }
     this.world.update(dt);
-    // 低端机自动降质：运行 10s 后帧率仍低于 22 则降分辨率并关阴影
-    if (!this._lowQ && this.state.met > 10 && this.fps && this.fps < 22) {
-      this._lowQ = true;
-      try {
-        this.world.renderer.setPixelRatio(1);
-        if (this.world.sun) this.world.sun.castShadow = false;
-        this.ui.toast('已自动降低画质以保证流畅', 'info');
-      } catch (e) {}
+    // 自适应分辨率：持续低于 24 fps 逐级降采样（最低 0.5×），高帧率且未降档时逐级恢复
+    if (this.state.met > 4 && this.fps) {
+      const a = this._adapt || (this._adapt = { t: 0 });
+      a.t += dt;
+      if (a.t >= 2.5) {
+        a.t = 0;
+        const base = this._basePR || 1, cur = this._curPR || base;
+        if (this.fps < 24 && cur > 0.52) {
+          this._setPixelRatio(Math.max(0.5, cur * .85));
+          this._adaptDirty = true;
+          if (!this._lowQ) { this._lowQ = true; if (this.world.sun) this.world.sun.castShadow = false; this.ui.toast('帧率偏低，已自动降低渲染分辨率', 'info'); }
+        } else if (this._adaptDirty && this.fps > 46 && cur < base - .01) {
+          this._setPixelRatio(Math.min(base, cur * 1.08));
+        }
+      }
     }
+    if (this.placing) { try { this.updatePlacement(dt); } catch (e) { } }
+    try { this.ui.updateWaypoint(this.objectiveTarget(), this); } catch (e) { }
     this.renderer.render(this.world.scene, this.world.camera);
+  }
+
+  _setPixelRatio(pr) {
+    this._curPR = pr;
+    try { this.renderer.setPixelRatio(pr); this.renderer.setSize(innerWidth, innerHeight); } catch (e) { }
+  }
+
+  // ================= 设置 =================
+  applySettings() {
+    const st = this.settings || {}, W = this.world;
+    this.audio.setVolume((Number.isFinite(st.volume) ? st.volume : 80) / 100);
+    try { document.documentElement.style.setProperty('--ui-op', String(Math.max(.4, Math.min(1, st.uiOpacity ?? 1)))); } catch (e) { }
+    if (W && W.renderer) {
+      const coarse = matchMedia('(pointer:coarse)').matches;
+      const dpr = Math.min(devicePixelRatio || 1, coarse ? 1.35 : 1.7);
+      const q = st.quality || 'high';
+      const mul = q === 'high' ? 1 : q === 'medium' ? .8 : .62;
+      this._basePR = dpr * mul; this._curPR = this._basePR; this._adaptDirty = false;
+      try { W.renderer.setPixelRatio(this._curPR); W.renderer.setSize(innerWidth, innerHeight); } catch (e) { }
+      if (W.sun) W.sun.castShadow = q !== 'low';
+    }
+  }
+  saveSettings() {
+    try { localStorage.setItem('lunar_settings', JSON.stringify(this.settings)); } catch (e) { }
+    this.applySettings();
   }
 
   applyCheats(now = false) {
@@ -198,7 +254,7 @@ export class Game {
       if (Number.isFinite(c.temp)) S.hp.temp = c.temp;
       if (Number.isFinite(c.dmg)) S.hp.dmg = c.dmg;
       if (Number.isFinite(c.jet)) S.hp.jet = c.jet;
-      if (Number.isFinite(c.timeScale)) S.timeScale = c.timeScale;
+      if (Number.isFinite(c.timeScale)) S.timeScale = Math.max(.25, Math.min(240, c.timeScale));
     }
   }
 
@@ -218,7 +274,11 @@ export class Game {
     const S = this.state, W = this.world;
     this.applyCheats(false);
     S.met += dt;
-    S.phase += dt / 960; if (S.phase >= 1) S.phase -= 1;
+    // 时间倍速：默认 1×（真实时间）；>1 时天体/月相按倍率推进，并累积到模拟时钟偏移
+    const ts = Math.max(.25, Math.min(240, Number(S.timeScale) || 1));
+    this.simOffset = (this.simOffset || 0) + dt * (ts - 1) * 1000;
+    S.simOffset = this.simOffset; W.simOffsetMs = this.simOffset;
+    S.phase += dt / 86400 * ts; if (S.phase >= 1) S.phase -= 1; else if (S.phase < 0) S.phase += 1;
     const sun = W.setTimePhase(S.phase);
     this.updateEnvironment(dt, sun);
     this.move(dt);
@@ -237,11 +297,17 @@ export class Game {
     const e = sun.elev;
     if (e > .22) { W.sun.color.setHex(0xfffaf0); }
     else if (e > 0) { W.sun.color.setHex(0xffe4c0); }
-    // 头灯
+    // 头灯（驾驶月球车时用车灯）
     if (W.playerLight) W.playerLight.intensity = e < .02 ? 1.4 : 0;
-    if (e < .02 && this.state.hp.pw > 1) W.headlamp.intensity = 200;
-    else if (this.headlight && this.state.hp.pw > 1) W.headlamp.intensity = 260;
+    const inRover = S.inRover && W.rover;
+    if (e < .02 && S.hp.pw > 1 && !inRover) W.headlamp.intensity = 200;
+    else if (this.headlight && S.hp.pw > 1 && !inRover) W.headlamp.intensity = 260;
     else W.headlamp.intensity = 0;
+    // 月球车前灯：月夜自动开启；月昼可用 L 头灯开关点亮
+    if (W.rover) {
+      const on = (e < .06 || this.headlight) && S.hp.pw > 1;
+      (W.rover.obj.userData.lamps || []).forEach(l => { l.intensity = on ? 180 : 0; });
+    }
     // 基地发电
     let solar = 0;
     for (const b of W.buildings) if (b.type === 'solar') solar += 1.2;
@@ -280,24 +346,81 @@ export class Game {
 
     if (inRover) {
       const v = W.rover;
-      if (moving) {
-        v.rot = Math.atan2(dx, dz);
-        v.x += dx * speed * dt; v.z += dz * speed * dt;
-        v.x = Math.max(-9600, Math.min(9600, v.x)); v.z = Math.max(-9600, Math.min(9600, v.z));
-        v.obj.rotation.y = v.rot;
-        v.obj.position.set(v.x, W.heightAt(v.x, v.z), v.z);
-        p.set(v.x, W.heightAt(v.x, v.z) + 1.0, v.z);
-        v.obj.userData.wheels.forEach(w => w.rotation.x += speed * dt * 2.2);
-        S.hp.pw = Math.max(0, S.hp.pw - dt * 0.05);
-        if (Math.random() < dt * 6) W.puff(p.x, p.y, p.z, 1);
+      const throttle = Math.max(-1, Math.min(1, iz));
+      const steer = Math.max(-1, Math.min(1, ix));
+      let spd = Number.isFinite(v.speed) ? v.speed : 0;
+      const hasPw = S.hp.pw > 0.01;
+      // 油门/刹车/倒车（松开后靠滚动阻力与惯性滑行）
+      if (hasPw) {
+        if (throttle > .05) spd += (spd < -.3 ? 10 : 5.2) * throttle * dt;           // 前进 / 倒车中踩前进=刹车
+        else if (throttle < -.05) spd += (spd > .3 ? -10.5 : -3.4) * (-throttle) * dt; // 前进中踩后退=刹车；停稳后倒车
       }
-      W.camYaw += 0;
-      this.world.astronaut.visible = false;
+      // 松油门时滚动阻力 + 空气/传动阻尼
+      if (Math.abs(throttle) < .05 || !hasPw) spd *= Math.exp(-dt * .55);
+      const roll = dt * (hasPw ? .35 : 2.2);
+      if (Math.abs(spd) <= roll) spd = 0; else spd -= Math.sign(spd) * roll;
+      // 坡度：上坡减速、下坡加速
+      const fx = Math.sin(v.rot), fz = Math.cos(v.rot);
+      const hAhead = W.heightAt(v.x + fx * 1.3, v.z + fz * 1.3), hBack = W.heightAt(v.x - fx * 1.3, v.z - fz * 1.3);
+      const slopeF = (hAhead - hBack) / 2.6;
+      spd -= Math.max(-.55, Math.min(.55, slopeF)) * 7.0 * dt;
+      spd = Math.max(-5, Math.min(13, spd));
+      // 转向：随速度增益，倒车时方向相反
+      if (Math.abs(spd) > .12) {
+        const rate = 1.45 * Math.min(1, Math.abs(spd) / 4.5) * Math.sign(spd);
+        v.rot += steer * rate * dt;
+      }
+      // 位移与边界
+      let nx = v.x + fx * spd * dt, nz = v.z + fz * spd * dt;
+      const LIM = 9550;
+      if (Math.abs(nx) > LIM || Math.abs(nz) > LIM) {
+        nx = Math.max(-LIM, Math.min(LIM, nx)); nz = Math.max(-LIM, Math.min(LIM, nz));
+        spd = 0;
+        this.edgeWarn(dt, true);
+      } else this.edgeWarn(dt, false);
+      v.x = nx; v.z = nz; v.speed = spd; v.steer = steer;
+      const gy = W.heightAt(v.x, v.z);
+      v.obj.position.set(v.x, gy, v.z); v.obj.rotation.y = v.rot;
+      // 车身俯仰/侧倾贴地
+      const rx = Math.cos(v.rot), rz = -Math.sin(v.rot);
+      const hf = W.heightAt(v.x + fx, v.z + fz), hb = W.heightAt(v.x - fx, v.z - fz);
+      const hr = W.heightAt(v.x + rx * .95, v.z + rz * .95), hl = W.heightAt(v.x - rx * .95, v.z - rz * .95);
+      const pitchT = -Math.atan2(hf - hb, 2.0), rollT = Math.atan2(hr - hl, 1.9);
+      v.obj.rotation.x += (pitchT - v.obj.rotation.x) * Math.min(1, dt * 8);
+      v.obj.rotation.z += (rollT - v.obj.rotation.z) * Math.min(1, dt * 8);
+      // 六轮独立悬挂：每个轮组按所在地面高度上下浮动，并随速度滚动
+      for (const w of v.obj.userData.wheels) {
+        const ud = w.userData || {};
+        // 轮组挂在旋转了 180° 的内层模型里，取地面高度时局部坐标取反
+        const wx = v.x - rx * (ud.lx || 0) - fx * (ud.lz || 0), wz = v.z - rz * (ud.lx || 0) - fz * (ud.lz || 0);
+        const gh = W.heightAt(wx, wz);
+        const targetY = Math.max(.2, Math.min(1.05, (gh - gy) + (ud.wr || .47)));
+        w.position.y += (targetY - w.position.y) * Math.min(1, dt * 14);
+        w.rotation.x += spd * dt / (ud.wr || .47);
+      }
+      p.set(v.x, gy + 1.0, v.z);
+      // 相机自动跟随车头（拖动视角时不打断）
+      if (!this.look.dragging) {
+        if (!this.skyView) { let dA = v.rot - W.camYaw; dA = Math.atan2(Math.sin(dA), Math.cos(dA));
+        W.camYaw += dA * Math.min(1, dt * 2.4); }
+      }
+      // 电量与扬尘
+      if (Math.abs(spd) > .1) {
+        S.stats.distance += Math.abs(spd) * dt;
+        S.hp.pw = Math.max(0, S.hp.pw - dt * (0.03 + 0.055 * Math.abs(spd) / 13));
+      }
+      S.hp.o2 = Math.max(0, S.hp.o2 - dt * .03 * (this.equipped('oxypack') ? .75 : 1));
+      if (Math.abs(spd) > 1.5 && Math.random() < dt * (4 + Math.abs(spd) * .8)) W.puff(v.x - fx * 1.2, gy, v.z - fz * 1.2, 1);
+      const anim = W.astronaut.userData;
+      if (anim) { anim.armL.rotation.x = 0; anim.armR.rotation.x = 0; anim.legL.rotation.x = 0; anim.legR.rotation.x = 0; }
+      W.astronaut.visible = false;
     } else {
       W.astronaut.visible = W.camMode !== 1;
       if (moving) {
         const nx = p.x + dx * speed * dt, nz = p.z + dz * speed * dt;
-        if (Math.abs(nx) < 9600 && Math.abs(nz) < 9600) { p.x = nx; p.z = nz; }
+        const nearEdge = Math.abs(p.x) > 9250 || Math.abs(p.z) > 9250;
+        if (Math.abs(nx) < 9550 && Math.abs(nz) < 9550) { p.x = nx; p.z = nz; }
+        this.edgeWarn(dt, nearEdge);
         this.world.astronaut.rotation.y = Math.atan2(dx, dz);
         // 步态
         this.stepAcc += speed * dt;
@@ -349,17 +472,33 @@ export class Game {
     if (W.rover && !S.inRover && Math.hypot(W.rover.x - p.x, W.rover.z - p.z) < 3.4) this.promptText = '按 E 驾驶月球车';
   }
 
+  edgeWarn(dt, active) {
+    if (!active) { this._edgeT = 0; this._edgeOn = false; return; }
+    this._edgeT = (this._edgeT || 0) + dt;
+    if (this._edgeT > 4) {
+      this._edgeT = 0;
+      this.ui.toast('已接近地形边界（±9.4 km）：超出范围没有实测高程，请往回走', 'warn');
+    }
+  }
+
   updatePrompt() {
     const W = this.world, S = this.state;
-    if (this.panel || this.ui.panelOpen) { this.ui.setPrompt(''); return; }
-    if (S.inRover) { this.ui.setPrompt('E 下车 · 摇杆驾驶'); return; }
+    if (this.panel || this.ui.panelOpen || this.placing) { if (!this.placing) this.ui.setPrompt(''); return; }
+    if (S.inRover) { this.ui.setPrompt('W/S 前进后退 · A/D 转向 · E 下车'); return; }
     if (W.rover && Math.hypot(W.rover.x - W.playerPos.x, W.rover.z - W.playerPos.z) < 3.6) { this.ui.setPrompt('E 驾驶月球车'); return; }
     const node = this.nearestNode();
     if (node) { this.ui.setPrompt(`E 采集 ${node.obj.userData.label}`); return; }
     const nearLander = Math.hypot(W.lander.position.x - W.playerPos.x, W.lander.position.z - W.playerPos.z) < 7;
-    if (nearLander) { this.ui.setPrompt('E 使用着陆器制造舱'); return; }
+    if (nearLander) {
+      const night = (W.sunElev ?? 1) < -.02;
+      this.ui.setPrompt(night ? 'E 使用着陆器（制造 / 休眠至月出）' : 'E 使用着陆器制造舱'); return;
+    }
     const build = W.buildings.find(b => Math.hypot(b.x - W.playerPos.x, b.z - W.playerPos.z) < 7);
-    if (build) { this.ui.setPrompt(`E 检查 ${build.type}`); return; }
+    if (build) {
+      if (build.type === 'habitat') this.ui.setPrompt((W.sunElev ?? 1) < -.02 ? 'E 进入居住舱休眠至月出' : 'E 检查 居住舱');
+      else this.ui.setPrompt(`E 检查 ${BUILDINGS[build.type]?.name || build.type}`);
+      return;
+    }
     this.ui.setPrompt('');
   }
 
@@ -433,20 +572,66 @@ export class Game {
 
   interact() {
     const S = this.state, W = this.world;
+    if (this.placing || this._sleeping) return;
     if (S.inRover) {
-      // 下车
-      S.inRover = false; this.ui.toast('已离开月球车', 'info');
-      W.playerPos.set(W.rover.x + 2.2, W.heightAt(W.rover.x + 2.2, W.rover.z), W.rover.z);
+      // 下车：停在车身右侧
+      const v = W.rover;
+      S.inRover = false; v.speed = 0;
+      const sx = v.x + Math.cos(v.rot) * 2.4, sz = v.z - Math.sin(v.rot) * 2.4;
+      W.playerPos.set(sx, W.heightAt(sx, sz), sz);
+      this.ui.toast('已离开月球车', 'info');
       return;
     }
     if (W.rover && Math.hypot(W.rover.x - W.playerPos.x, W.rover.z - W.playerPos.z) < 3.6) {
-      S.inRover = true; this.ui.toast('进入月球车，W/摇杆 前进', 'info'); return;
+      S.inRover = true; W.rover.speed = 0; W.camYaw = W.rover.rot;
+      this.ui.toast('进入月球车：W/S 前进后退 · A/D 转向 · E 下车', 'info'); return;
     }
     const node = this.nearestNode();
     if (node) { this.harvest(node); return; }
     const nearLander = Math.hypot(W.lander.position.x - W.playerPos.x, W.lander.position.z - W.playerPos.z) < 7;
-    if (nearLander) { this.openCraft(); return; }
+    if (nearLander) {
+      if ((W.sunElev ?? 1) < -.02) {
+        this.showModal('着陆器', '现在是月夜。可以进入制造舱整备，或在座椅上休眠到下一次月出（消耗 12% 电量）。', [
+          { label: '进入制造舱', primary: true, cb: () => this.openCraft() },
+          { label: '休眠至月出', cb: () => this.sleep() },
+          { label: '取消', cb: () => { } }
+        ]);
+      } else this.openCraft();
+      return;
+    }
+    const build = W.buildings.find(b => Math.hypot(b.x - W.playerPos.x, b.z - W.playerPos.z) < 7);
+    if (build) {
+      if (build.type === 'habitat') {
+        if ((W.sunElev ?? 1) < -.02) this.sleep();
+        else this.ui.toast('居住舱已就绪：月夜时在这里按 E 可休眠至月出', 'info');
+      } else this.ui.toast(`${BUILDINGS[build.type]?.name || build.type} 运行正常`, 'info');
+      return;
+    }
     this.ui.toast('附近没有可交互目标', 'info');
+  }
+
+  // 休眠跳过月夜：推进模拟时钟到下一次月出
+  sleep() {
+    const S = this.state, W = this.world;
+    if (this._sleeping) return;
+    if ((W.sunElev ?? 1) > -.02) { this.ui.toast('现在是月昼，无需休眠', 'info'); return; }
+    if (S.hp.pw < 8) { this.ui.toast('电量低于 8%，无法维持休眠舱加热', 'bad'); return; }
+    const ms = W.timeToSunrise();
+    if (!ms) { this.ui.toast('未能计算到下一次月出', 'info'); return; }
+    this._sleeping = true;
+    this.ui.setPrompt('');
+    const el = document.getElementById('fade'); if (el) el.classList.add('on');
+    setTimeout(() => {
+      this.simOffset = (this.simOffset || 0) + ms;
+      S.simOffset = this.simOffset; W.simOffsetMs = this.simOffset;
+      S.hp.pw = Math.max(0, S.hp.pw - 12);
+      S.hp.o2 = Math.max(S.hp.o2, 35); S.hp.dmg = Math.max(S.hp.dmg, 82);
+      W.refreshOrbit();
+      setTimeout(() => { if (el) el.classList.remove('on'); }, 300);
+      this._sleeping = false; this._slept = true;
+      this.ui.toast(`已休眠 ${(ms / 86400000).toFixed(1)} 天，太阳重新升起`, 'good');
+      this.audio.good(); this.save();
+    }, 480);
   }
 
   harvest(node) {
@@ -511,7 +696,7 @@ export class Game {
     else if (k === 'flare') { this.lightFlare(); this.ui.toast('信号弹已点亮', 'info'); }
     else if (k === 'lamp') { this.placeLamp(); this.ui.toast('照明灯已放置', 'good'); }
     else if (k === 'flag') { this.plantFlag(); return; }
-    else if (k === 'roverkit') { const W = this.world; if (W.rover) { this.ui.toast('已有月球车','bad'); return; } const dir=W.camYaw; const x=W.playerPos.x+Math.sin(dir)*11, z=W.playerPos.z+Math.cos(dir)*11; const r=W.addRover(x,z,dir+Math.PI); S.rover={x:r.x,z:r.z,rot:r.rot}; this.ui.toast('月球车已部署：靠近按 E 驾驶','good'); }
+    else if (k === 'roverkit') { const W = this.world; if (W.rover) { this.ui.toast('已有月球车','bad'); return; } const dir=W.camYaw; const x=W.playerPos.x+Math.sin(dir)*11, z=W.playerPos.z+Math.cos(dir)*11; const r=W.addRover(x,z,dir+Math.PI); S.rover={x:r.x,z:r.z,rot:r.rot}; S.buildings=S.buildings||[]; S.buildings.push({type:'rover',x,z,rot:dir+Math.PI}); this.ui.toast('月球车已部署：靠近按 E 驾驶','good'); }
     else return;
     S.inv[k]--; if (!S.inv[k]) delete S.inv[k];
     this.audio.good(); this.ui.renderInventory(); this.ui.updateBag(); this.save();
@@ -564,7 +749,7 @@ export class Game {
     this.audio.good(); this.ui.renderCraft(); this.ui.updateBag(); this.save();
   }
 
-  build(type) {
+  build(type, at = null) {
     const S = this.state, W = this.world;
     const b = BUILDINGS[type];
     if (!b) return false;
@@ -572,13 +757,19 @@ export class Game {
     if (type === 'rover' && W.rover) { this.ui.toast('已有月球车', 'bad'); return false; }
     const dir = this.world.camYaw;
     const dist = type === 'rover' ? 9 : 6.5;
-    let x = W.playerPos.x + Math.sin(dir) * dist, z = W.playerPos.z + Math.cos(dir) * dist;
-    x = Math.max(-9400, Math.min(9400, x)); z = Math.max(-9400, Math.min(9400, z));
+    let x, z, rot;
+    if (at) { x = at.x; z = at.z; rot = at.rot; }
+    else {
+      x = W.playerPos.x + Math.sin(dir) * dist; z = W.playerPos.z + Math.cos(dir) * dist;
+      x = Math.max(-9400, Math.min(9400, x)); z = Math.max(-9400, Math.min(9400, z));
+      rot = Math.atan2(Math.sin(dir), Math.cos(dir)) + Math.PI;
+    }
     const slope = this.slopeAt(x, z);
     if (slope > .45) { this.ui.toast('地面坡度过大，无法建造', 'bad'); return false; }
     for (const o of W.buildings) if (Math.hypot(o.x - x, o.z - z) < 5) { this.ui.toast('与既有设施重叠', 'bad'); return false; }
+    if (W.lander && Math.hypot(W.lander.position.x - x, W.lander.position.z - z) < 4.5) { this.ui.toast('与着陆器重叠', 'bad'); return false; }
+    if (W.rover && Math.hypot(W.rover.x - x, W.rover.z - z) < 3.5) { this.ui.toast('与月球车重叠', 'bad'); return false; }
     for (const [k, v] of Object.entries(b.cost)) { S.inv[k] -= v; if (!S.inv[k]) delete S.inv[k]; }
-    const rot = Math.atan2(Math.sin(dir), Math.cos(dir)) + Math.PI;
     if (type === 'rover') {
       const r = W.addRover(x, z, rot); S.rover = { x, z, rot };
     } else {
@@ -586,9 +777,73 @@ export class Game {
       S.buildings = S.buildings || []; S.buildings.push({ type, x, z, rot });
     }
     S.stats.built++;
-    this.ui.toast(`建造完成：${b.name}`, 'good'); this.audio.good();
+    this.ui.toast(`${type === 'rover' ? '已部署' : '建造完成'}：${b.name}`, 'good'); this.audio.good();
     this.ui.renderObjectives(S); this.ui.renderBuild(); this.ui.updateBag(); this.save();
     return true;
+  }
+
+  // ================= 建造预览 =================
+  startPlacement(type) {
+    const S = this.state, W = this.world, b = BUILDINGS[type];
+    if (!b) return false;
+    if (type === 'rover' && W.rover) { this.ui.toast('已有月球车', 'bad'); return false; }
+    if (type !== 'rover' && !Object.entries(b.cost).every(([k, v]) => (S.inv[k] || 0) >= v)) { this.ui.toast('资源不足', 'bad'); return false; }
+    if (this.placing) this.cancelPlacement();
+    if (this.ui.panelOpen) this.closePanel();
+    this.paused = false;
+    this.placing = { type, rot: W.camYaw + Math.PI, rotOffset: 0, dist: type === 'rover' ? 9 : 6.5 };
+    W.createGhost(type);
+    document.getElementById('placeBar')?.classList.remove('hidden');
+    this.ui.setPrompt('');
+    this.updatePlacement(0, true);
+    this.ui.toast('移动/转向选择位置 · R 旋转 · 回车确认 · Esc 取消', 'info');
+    this.audio.click();
+    return true;
+  }
+  rotatePlacement(step = Math.PI / 4) {
+    if (!this.placing) return;
+    this.placing.rotOffset = (this.placing.rotOffset || 0) + step;
+    this.updatePlacement(0, true);
+  }
+  placementSpot() {
+    const W = this.world, pl = this.placing; if (!pl) return null;
+    const dir = W.camYaw;
+    let x = W.playerPos.x + Math.sin(dir) * pl.dist, z = W.playerPos.z + Math.cos(dir) * pl.dist;
+    x = Math.max(-9400, Math.min(9400, x)); z = Math.max(-9400, Math.min(9400, z));
+    const rot = dir + Math.PI + (pl.rotOffset || 0);
+    let ok = true, why = '';
+    const b = BUILDINGS[pl.type], S = this.state;
+    if (pl.type !== 'rover' && !Object.entries(b.cost).every(([k, v]) => (S.inv[k] || 0) >= v)) { ok = false; why = '资源不足'; }
+    if (ok && pl.type === 'rover' && W.rover) { ok = false; why = '已有月球车'; }
+    if (ok && this.slopeAt(x, z) > .45) { ok = false; why = '地面坡度过大'; }
+    if (ok) for (const o of W.buildings) if (Math.hypot(o.x - x, o.z - z) < 5) { ok = false; why = '与既有设施重叠'; break; }
+    if (ok && W.lander && Math.hypot(W.lander.position.x - x, W.lander.position.z - z) < 4.5) { ok = false; why = '与着陆器重叠'; }
+    if (ok && W.rover && Math.hypot(W.rover.x - x, W.rover.z - z) < 3.5) { ok = false; why = '与月球车重叠'; }
+    return { x, z, rot, ok, why };
+  }
+  updatePlacement(dt, snap = false) {
+    const W = this.world, pl = this.placing; if (!pl || !W.ghost) return;
+    const s = this.placementSpot(); if (!s) return;
+    W.ghost.position.set(s.x, W.heightAt(s.x, s.z) + .02, s.z);
+    W.ghost.rotation.y = s.rot;
+    W.ghostMat.color.setHex(s.ok ? 0x6effa8 : 0xff6b5e);
+    W.ghostMat.opacity = s.ok ? .5 : .42;
+    this._placeOk = s.ok;
+    this.ui.setPrompt(s.ok ? (pl.type === 'rover' ? '回车 确认部署 · R 旋转 45° · Esc 取消' : '回车 确认建造 · R 旋转 45° · Esc 取消') : `无法放置：${s.why}`);
+  }
+  confirmPlacement() {
+    const pl = this.placing; if (!pl) return false;
+    const s = this.placementSpot();
+    if (!s || !s.ok) { this.ui.toast('无法放置：' + (s ? s.why : '未知'), 'bad'); this.audio.bad(); return false; }
+    const type = pl.type, at = { x: s.x, z: s.z, rot: s.rot };
+    this.cancelPlacement(true);
+    return this.build(type, at);
+  }
+  cancelPlacement(silent = false) {
+    if (this.placing) { try { this.world.removeGhost(); } catch (e) { } }
+    this.placing = null;
+    document.getElementById('placeBar')?.classList.add('hidden');
+    if (!silent) { this.ui.setPrompt(''); this.audio.click(); }
   }
 
   // ================= 任务 =================
@@ -658,7 +913,7 @@ export class Game {
     try {
       const S = this.state;
       const data = {
-        siteId: S.siteId, met: S.met, phase: S.phase, timeScale: S.timeScale, inv: S.inv, stats: S.stats, flags: S.flags,
+        siteId: S.siteId, met: S.met, phase: S.phase, timeScale: S.timeScale, tsVer: 2, simOffset: this.simOffset || 0, inv: S.inv, stats: S.stats, flags: S.flags,
         hp: S.hp, base: S.base, missions: S.missions, buildings: S.buildings, equip: S.equip,
         picked: this.world.nodes.filter(n => n.picked).map(n => `${Math.round(n.x)}:${Math.round(n.z)}`),
         scannedNodes: this.world.nodes.filter(n => n.scanned).map(n => `${Math.round(n.x)}:${Math.round(n.z)}`),
@@ -670,12 +925,50 @@ export class Game {
     } catch (e) { }
   }
   loadSave() {
-    try { const s = JSON.parse(localStorage.getItem('lunar_save')); if (s && s.siteId) return s; } catch (e) { }
+    for (const key of ['lunar_save', 'lunar_save_prev']) {
+      try { const s = JSON.parse(localStorage.getItem(key)); if (s && s.siteId) return s; } catch (e) { }
+    }
     return null;
+  }
+
+  // ================= 当前目标 / 方向指引 =================
+  objectiveTarget() {
+    const S = this.state, W = this.world;
+    if (!S || !S.missions || !W || !W.playerPos || !S.site) return null;
+    if (this.mode !== 'surface' || this.placing || this.panel || this.ui.panelOpen) return null;
+    const cur = S.missions.find(m => !m.done); if (!cur) return null;
+    const p = W.playerPos;
+    const nearest = (type) => {
+      let best = null, bd = 1e9;
+      for (const n of W.nodes) {
+        if (n.picked) continue; if (type && n.type !== type) continue;
+        const d = Math.hypot(n.x - p.x, n.z - p.z); if (d < bd) { bd = d; best = n; }
+      }
+      return best;
+    };
+    const lander = { x: W.lander.position.x, z: W.lander.position.z };
+    const night = (W.sunElev ?? 1) < -.02;
+    switch (cur.id) {
+      case 'm1': { const n = nearest(null); return n ? { x: n.x, z: n.z, label: '资源点 · ' + n.obj.userData.label } : { ...lander, label: '着陆器' }; }
+      case 'm2': { const n = nearest('regolith'); return n ? { x: n.x, z: n.z, label: '月壤' } : { ...lander, label: '着陆器' }; }
+      case 'm3': case 'm4': case 'm8': return { ...lander, label: '着陆器 · 建造/合成' };
+      case 'm5': { const n = nearest(S.site.resource); return n ? { x: n.x, z: n.z, label: '目标资源 · ' + n.obj.userData.label } : null; }
+      case 'm6': {
+        if (S.flags.target && !S.flags.photo) return S.inv.camera ? { x: S.site.target.x, z: S.site.target.z, label: '地标 · 已抵达' } : { ...lander, label: '返回合成相机' };
+        return { x: S.site.target.x, z: S.site.target.z, label: S.site.target.name || '任务地标' };
+      }
+      case 'm7': {
+        if (!night) return null;
+        const hab = W.buildings.find(b => b.type === 'habitat');
+        return hab ? { x: hab.x, z: hab.z, label: '居住舱 · 休眠' } : { ...lander, label: '着陆器 · 休眠至月出' };
+      }
+      case 'm9': default: return { ...lander, label: '返回着陆器' };
+    }
   }
 
   // ================= 面板 =================
   openBag() {
+    if (this.placing) this.cancelPlacement();
     this.panel = 'bag';
     this.ui.renderInventory();
     this.ui.openPanel('背包', `${Object.values(this.state.inv).reduce((a, b) => a + b, 0)} / ${60 + this.capacity()}`);
@@ -684,17 +977,28 @@ export class Game {
     return this.world.buildings.filter(b => b.type === 'storage').length * 25 + (this.equipped('samplebox') ? 12 : 0);
   }
   openCraft() {
+    if (this.placing) this.cancelPlacement();
     this.panel = 'craft'; this.ui.renderCraft();
     this.ui.openPanel('合成台', '着陆器制造舱 · 就地资源利用');
   }
   openBuild() {
+    if (this.placing) this.cancelPlacement();
     this.panel = 'build'; this.ui.renderBuild();
-    this.ui.openPanel('建造', '选择设施，放置在面前 6 米处');
+    this.ui.openPanel('建造', '选择设施后在月面上预览位置，确认再放置');
   }
   openLocalMap() {
+    if (this.placing) this.cancelPlacement();
     this.panel = 'map'; this.ui.renderLocalMap(); this.ui.openPanel('区域地图', '拖动平移 · 双指/滚轮缩放 · 100 m 等高线');
   }
-  openPause() { this.paused = true; this.panel = 'pause'; this.ui.renderPause(); }
+  openPause() {
+    if (this.placing) this.cancelPlacement();
+    this.paused = true; this.panel = 'pause'; this.ui.renderPause();
+  }
+  openSettings() {
+    if (this.placing) this.cancelPlacement();
+    if (this.mode === 'surface') { this.paused = true; this.panel = 'settings'; }
+    this.ui.renderSettings();
+  }
   closePanel() { this.panel = null; this.paused = false; this.ui.closePanel(); }
   openCredits() { this.panel = 'credits'; this.ui.renderCredits(); this.ui.openPanel('数据与致谢', '全部离线内嵌'); }
   openHelp() { this.panel = 'help'; this.ui.renderHelp(); this.ui.openPanel('操作说明', ''); }
@@ -742,9 +1046,11 @@ export class Game {
         this.world.moonPivot.rotation.y += dx * .008;
         this.world.moonPivot.rotation.x = Math.max(-.6, Math.min(.6, this.world.moonPivot.rotation.x + dy * .004));
       } else if (this.mode === 'surface') {
-        this.world.camYaw -= dx * .0055;
-        this.world.camPitch = Math.max(-.95, Math.min(this.skyView ? 1.28 : .55, this.world.camPitch - dy * .004));
-        if (this.state.inRover) this.world.rover.rot = this.world.camYaw;
+        const st = this.settings || {};
+        const k = Math.max(.4, Math.min(2.2, Number.isFinite(st.sens) ? st.sens : 1));
+        const inv = st.invertY ? -1 : 1;
+        this.world.camYaw -= dx * .0055 * k;
+        this.world.camPitch = Math.max(-.95, Math.min(this.skyView ? 1.28 : .55, this.world.camPitch - dy * .004 * k * inv));
       }
     });
     const endLook = e => { if (e.pointerId === this.look.id) { this.look.dragging = false; this.look.id = null; } };
@@ -755,6 +1061,14 @@ export class Game {
       const k = e.key.toLowerCase();
       this.keys[k] = true;
       if (this.mode !== 'surface') return;
+      // 建造预览模式的按键优先
+      if (this.placing) {
+        if (k === 'r') this.rotatePlacement();
+        else if (k === 'enter') { e.preventDefault(); this.confirmPlacement(); }
+        else if (k === 'escape') this.cancelPlacement();
+        return;
+      }
+      if (e.repeat) return;
       if (k === 'e') this.interact();
       if (k === 'q') this.scan();
       if (k === 'b') this.openBuild();
@@ -766,6 +1080,7 @@ export class Game {
       if (k === ' ') { this.jump(); e.preventDefault(); }
       if (k === 'l') this.toggleLight();
       if (k === 'v') this.toggleView();
+      if (k === 'p') this.openSettings();
     });
     addEventListener('keyup', e => { const k = e.key.toLowerCase(); this.keys[k] = false; if (k === 'f') this.jetting = false; });
     addEventListener('blur', () => { this.keys = {}; this.jetting = false; });
@@ -784,6 +1099,11 @@ export class Game {
     click('btnView', () => this.toggleView());
     click('btnPause', () => this.openPause());
     click('btnLog', () => this.ui.renderLog());
+      click('placeRot', () => this.rotatePlacement());
+    click('placeOk', () => this.confirmPlacement());
+    click('placeCancel', () => this.cancelPlacement());
+    const objToggle = document.getElementById('btnObjToggle');
+    if (objToggle) objToggle.addEventListener('click', e => { e.stopPropagation(); this.audio.click(); this.ui.toggleObjectives(); });
     click('btnSprint', () => { this.ui.sprint = !this.ui.sprint; document.getElementById('btnSprint').classList.toggle('on', this.ui.sprint); });
     // 面板关闭
     document.getElementById('panelClose').addEventListener('click', () => this.closePanel());
@@ -794,6 +1114,7 @@ export class Game {
     addEventListener('resize', () => {
       if (!this.world.camera) return;
       this.world.camera.aspect = innerWidth / innerHeight; this.world.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(this._curPR || this._basePR || 1);
       this.renderer.setSize(innerWidth, innerHeight);
     });
   }
@@ -887,7 +1208,6 @@ export class Game {
         if (this.world.sunModel) this.world.sunModel.visible = false;
         const cap = document.querySelector('#skyBar span');
         if (cap) cap.textContent = b.name + ' · 高清模型加载中';
-        if (this.world.stars) this.world.stars.visible = false;
         const self = this;
         this.world.loadPlanetHD(b.id).then(() => {
           if (cap && cap.textContent.indexOf(b.name) === 0) cap.textContent = b.name + ' · 拖动环视';

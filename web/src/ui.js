@@ -15,6 +15,8 @@ export class UI {
     this.sprint = false;
     this._toasts = [];
     this.selectedSite = null;
+    try { this.objExpanded = localStorage.getItem('lunar_obj_expanded') === '1'; } catch (e) { this.objExpanded = false; }
+    const ob = $('objectives'); if (ob && this.objExpanded) ob.classList.add('open');
     this.buildPins();
     this.bindMapZoom();
     $('panelClose').onclick = null;
@@ -206,12 +208,13 @@ export class UI {
     $('bagCount').textContent = Object.values(S.inv).reduce((a, b) => a + b, 0);
   }
   updateClock(S, sun) {
-    const sec = Math.floor(S.met * S.timeScale);
+    const sec = Math.floor(S.met);
     const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600), mm = Math.floor(sec % 3600 / 60), ss = Math.floor(sec % 60);
     $('clockMain').textContent = `T+ ${pad(d)}:${pad(hh)}:${pad(mm)}:${pad(ss)}`;
     const day = sun.elev > 0;
+    const ts = Number(S.timeScale) || 1;
     $('phaseTag').className = 'tag ' + (day ? 'day' : 'night');
-    $('phaseTag').textContent = day ? '月昼' : '月夜';
+    $('phaseTag').textContent = (day ? '月昼' : '月夜') + (Math.abs(ts - 1) > .01 ? ` ×${ts}` : '');
     $('sunElev').textContent = `太阳高度 ${sun.elev >= 0 ? '+' : ''}${Math.round(sun.elev * 90)}°`;
   }
   updateBag() { if (this.game) $('bagCount').textContent = Object.values(this.game.state.inv).reduce((a, b) => a + b, 0); }
@@ -235,13 +238,53 @@ export class UI {
   }
 
   renderObjectives(S) {
-    const ol = $('objList'); ol.innerHTML = '';
+    const ol = $('objList'); if (!ol) return;
+    ol.innerHTML = '';
+    let cur = null;
     for (const m of S.missions) {
       const li = document.createElement('li');
-      li.className = m.done ? 'done' : (m.prog > 0 ? 'on' : '');
+      const isCur = !m.done && !cur;
+      if (isCur) cur = m;
+      li.className = m.done ? 'done' : (isCur ? 'cur' : (m.prog > 0 ? 'on' : ''));
       li.textContent = m.done ? m.title : `${m.title}${m.target > 1 ? ` (${Math.min(m.prog || 0, m.target)}/${m.target})` : ''}`;
       ol.appendChild(li);
     }
+    const done = S.missions.filter(m => m.done).length, total = S.missions.length;
+    const box = $('objCur');
+    if (box) {
+      if (cur) {
+        const prog = cur.target > 1 ? `${Math.min(cur.prog || 0, cur.target)}/${cur.target} · ` : '';
+        box.innerHTML = `<b>${esc(cur.title)}</b><span>${prog}完成 ${done}/${total}</span>`;
+      } else box.innerHTML = `<b>全部目标已完成</b><span>${total}/${total} · 自由探索</span>`;
+    }
+    const tg = $('btnObjToggle');
+    if (tg) tg.textContent = this.objExpanded ? '收起' : '展开';
+  }
+
+  toggleObjectives() {
+    this.objExpanded = !this.objExpanded;
+    const box = $('objectives');
+    if (box) box.classList.toggle('open', this.objExpanded);
+    const tg = $('btnObjToggle'); if (tg) tg.textContent = this.objExpanded ? '收起' : '展开';
+    try { localStorage.setItem('lunar_obj_expanded', this.objExpanded ? '1' : '0'); } catch (e) { }
+  }
+
+  // 屏幕环形方向指引：当前任务目标相对镜头的方位与距离
+  updateWaypoint(info, game) {
+    const el = $('waypoint'); if (!el) return;
+    if (!info || !game || !game.world || !game.world.playerPos || game.skyView) { el.classList.add('hidden'); return; }
+    const W = game.world, p = W.playerPos;
+    const dx = info.x - p.x, dz = info.z - p.z, dist = Math.hypot(dx, dz);
+    if (dist < 5) { el.classList.add('hidden'); return; }
+    const rel = Math.atan2(dx, dz) - (W.camYaw || 0);
+    const cx = innerWidth / 2, cy = innerHeight / 2;
+    const rx = Math.min(innerWidth * .40, innerHeight * .70), ry = Math.min(innerHeight * .34, innerWidth * .46);
+    const x = cx + Math.sin(rel) * rx, y = cy - Math.cos(rel) * ry;
+    el.classList.remove('hidden');
+    el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+    const arrow = el.querySelector('i'); if (arrow) arrow.style.transform = `rotate(${rel.toFixed(3)}rad)`;
+    const lab = $('waypointLabel');
+    if (lab) lab.textContent = `${info.label || '目标'} · ${dist >= 1000 ? (dist / 1000).toFixed(2) + ' km' : Math.round(dist) + ' m'}`;
   }
 
   renderLog() {
@@ -358,8 +401,36 @@ export class UI {
         <button class="btn" data-build="${k}" ${ok ? '' : 'disabled'}>${k === 'rover' ? '部署' : '建造'}</button></div>`;
     }).join('') + `</div>`;
     body.querySelectorAll('[data-build]').forEach(btn => btn.onclick = () => {
-      if (this.game.build(btn.dataset.build)) this.game.closePanel();
+      this.game.startPlacement(btn.dataset.build);
     });
+  }
+
+  renderSettings() {
+    const st = this.game.settings || {};
+    this.openPanel('设置', '更改即时生效并自动保存');
+    const body = $('panelBody');
+    const q = st.quality || 'high', vol = Number.isFinite(st.volume) ? st.volume : 80, sens = Number.isFinite(st.sens) ? st.sens : 1, op = Number.isFinite(st.uiOpacity) ? st.uiOpacity : 1;
+    body.innerHTML = `<div class="settings">
+      <div class="setting-row"><span>画质档位<small id="setQualityHint"></small></span>
+        <select id="setQuality" class="set-inp">
+          <option value="high" ${q === 'high' ? 'selected' : ''}>高（完整分辨率 + 阴影）</option>
+          <option value="medium" ${q === 'medium' ? 'selected' : ''}>中（0.8× 分辨率 + 阴影）</option>
+          <option value="low" ${q === 'low' ? 'selected' : ''}>低（0.62× 分辨率 · 关阴影）</option>
+        </select></div>
+      <div class="setting-row"><span>音量 <b id="setVolVal">${vol}%</b></span><input id="setVol" class="set-range" type="range" min="0" max="100" step="1" value="${vol}"></div>
+      <div class="setting-row"><span>转向 / 视角灵敏度 <b id="setSensVal">${sens.toFixed(2)}×</b></span><input id="setSens" class="set-range" type="range" min="40" max="220" step="5" value="${Math.round(sens * 100)}"></div>
+      <div class="setting-row"><span>反转纵向视角</span><button id="setInvert" class="switch ${st.invertY ? 'on' : ''}"><i></i></button></div>
+      <div class="setting-row"><span>界面按钮不透明度 <b id="setOpVal">${Math.round(op * 100)}%</b></span><input id="setOp" class="set-range" type="range" min="30" max="100" step="1" value="${Math.round(op * 100)}"></div>
+      <div class="help-list" style="margin-top:12px;color:#6f7c89">帧率持续低于 24 fps 时会自动逐级降低渲染分辨率；可在画质档位里固定基线。桌面端按 P 可随时打开本面板。</div>
+    </div>`;
+    const save = () => this.game.saveSettings();
+    $('setQuality').onchange = e => { st.quality = e.target.value; save(); };
+    $('setVol').oninput = e => { st.volume = Number(e.target.value); $('setVolVal').textContent = st.volume + '%'; save(); };
+    $('setSens').oninput = e => { st.sens = Number(e.target.value) / 100; $('setSensVal').textContent = st.sens.toFixed(2) + '×'; save(); };
+    $('setInvert').onclick = () => { st.invertY = !st.invertY; $('setInvert').classList.toggle('on', st.invertY); save(); };
+    $('setOp').oninput = e => { st.uiOpacity = Number(e.target.value) / 100; $('setOpVal').textContent = Math.round(st.uiOpacity * 100) + '%'; save(); };
+    $('panelFoot').innerHTML = `<button class="btn primary" id="fResume">完成</button>`;
+    $('fResume').onclick = () => this.game.closePanel();
   }
 
   renderLocalMap() {
@@ -462,8 +533,9 @@ export class UI {
       <div>桌面：WASD 移动 · 拖动鼠标转向 · 空格跳跃 · F 推进 · E 交互 · Q 扫描 · B 建造 · I 背包 · M 地图</div>
       <div>触屏：左摇杆移动 · 右半屏拖动转向 · 右下按钮行动</div>
       <div style="margin-top:8px;color:#6f7c89">STRESS：氧气、电量、体温、宇航服完整度中任意一项归零会触发紧急救援（损失 30% 随身物资）。</div></div>`;
-    $('panelFoot').innerHTML = `<button class="btn primary" id="fResume">继续</button><button class="btn" id="fHelp">操作</button><button class="btn" id="fCredits">数据</button><button class="btn" id="fMenu">返回选点</button>`;
+    $('panelFoot').innerHTML = `<button class="btn primary" id="fResume">继续</button><button class="btn" id="fSettings">设置</button><button class="btn" id="fHelp">操作</button><button class="btn" id="fCredits">数据</button><button class="btn" id="fMenu">返回选点</button>`;
     $('fResume').onclick = () => this.game.closePanel();
+    $('fSettings').onclick = () => this.game.openSettings();
     $('fHelp').onclick = () => this.renderHelp();
     $('fCredits').onclick = () => this.renderCredits();
     $('fMenu').onclick = () => { this.game.save(); location.reload(); };
@@ -479,7 +551,13 @@ export class UI {
       <b style="color:#e6edf4">生存</b>
       <div>氧气耗尽会触发救援。月夜温度低至 -130°C，保温会持续消耗电量。太阳能只在月昼发电。</div>
       <b style="color:#e6edf4">操作</b>
-      <div>WASD/左摇杆移动 · 拖动转向 · 空格跳跃 · F 推进器 · E 采集/驾驶/补氧 · Q 扫描 · B 建造 · I 背包 · M 地图（可缩放） · V 第一人称</div>
+      <div>WASD/左摇杆移动 · 拖动转向 · 空格跳跃 · F 推进器 · E 采集/驾驶/补氧/休眠 · Q 扫描 · B 建造 · I 背包 · M 地图（可缩放） · V 第一人称 · P 设置</div>
+      <b style="color:#e6edf4">月球车</b>
+      <div>W/S 加速与刹车（停稳后倒车）· A/D 转向 · 松开油门靠惯性滑行 · 上坡减速下坡加速 · 六轮独立贴地 · 月夜自动开车灯 · 驾驶消耗电量，回到基地附近可充电。</div>
+      <b style="color:#e6edf4">建造与休眠</b>
+      <div>在「建造」面板选择设施后进入预览：绿色可放置、红色不可放置；按 R 旋转 45°，回车（或「确认」）放置，Esc 取消。月夜时在居住舱或着陆器旁按 E 可休眠，一觉睡到下一次月出。</div>
+      <b style="color:#e6edf4">设置</b>
+      <div>主菜单、暂停面板或按 P 打开设置：画质档位、音量、转向灵敏度、反转纵向视角、界面按钮不透明度；帧率过低时自动降低渲染分辨率。</div>
       <b style="color:#e6edf4">数据</b>
       <div>地形来自 NASA LRO LOLA 与 SELENE Kaguya 合并的 SLDEM2015（约 59 m/像素）；月面影像来自 LROC WAC；全球模型来自 NASA SVS 发布的 moon_small.glb（4K 贴图、46,464 顶点），共 30 个真实着陆区，全部离线内嵌。</div>
     </div>`;

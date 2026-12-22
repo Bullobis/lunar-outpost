@@ -58,26 +58,73 @@ function normalFromHeight(canvasTex, strength = 1) {
   return t;
 }
 
+// 程序化岩石贴图（灰度 + 法线），多岩块共享，避免每个矿点单独生成
+let ROCK_MAPS = null;
+function rockMaps() {
+  if (ROCK_MAPS) return ROCK_MAPS;
+  const size = 256, c = document.createElement('canvas'); c.width = c.height = size;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    // 用圆周采样保证左右/上下可无缝平铺
+    const ax = x / size * Math.PI * 2, ay = y / size * Math.PI * 2;
+    const n = fbm(Math.cos(ax) * 3.2 + 9, Math.sin(ax) * 3.2 + Math.cos(ay) * 3.2, 5, 5) * 2.2
+      + fbm(Math.cos(ax) * 9 + Math.sin(ay) * 9, Math.cos(ay) * 9, 4, 11) * .9
+      + (vnoise(x * .09, y * .09, 23) - .5) * .9;
+    const crater = Math.pow(Math.max(0, 1 - Math.abs(vnoise(x * .05, y * .05, 31) - .5) * 5), 2) * -.35;
+    const g = Math.max(0, Math.min(1, .56 + n * .55 + crater));
+    const i = (y * size + x) * 4;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = g * 255; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2, 2); tex.colorSpace = THREE.NoColorSpace;
+  const nrm = normalFromHeight(tex, 3.2); nrm.repeat.set(2, 2);
+  ROCK_MAPS = { tex, nrm };
+  return ROCK_MAPS;
+}
+const RM = rockMaps();
+
 const MAT = {
   suit: new THREE.MeshStandardMaterial({ color: 0xe7e9ec, roughness: .82, metalness: .04 }),
   suitShade: new THREE.MeshStandardMaterial({ color: 0xb9bec6, roughness: .9 }),
-  visor: new THREE.MeshStandardMaterial({ color: 0x2b1d08, roughness: .18, metalness: .9, emissive: 0x6b4a10, emissiveIntensity: .28 }),
+  visor: new THREE.MeshPhysicalMaterial({ color: 0xd9a441, roughness: .08, metalness: 1, clearcoat: 1, clearcoatRoughness: .06, emissive: 0x6b4408, emissiveIntensity: .34, reflectivity: 1 }),
   pack: new THREE.MeshStandardMaterial({ color: 0xd7dade, roughness: .78 }),
   dark: new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: .7, metalness: .4 }),
   metal: new THREE.MeshStandardMaterial({ color: 0xb8c0c9, roughness: .38, metalness: .82 }),
-  gold: new THREE.MeshStandardMaterial({ color: 0xd8a641, roughness: .3, metalness: .9 }),
-  white: new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: .6 }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xd8a641, roughness: .32, metalness: .9, bumpMap: RM.tex, bumpScale: .035 }),
+  white: new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: .6, normalMap: RM.nrm, normalScale: new THREE.Vector2(.12, .12) }),
   black: new THREE.MeshStandardMaterial({ color: 0x14171b, roughness: .5 }),
   orange: new THREE.MeshStandardMaterial({ color: 0xd8732c, roughness: .65 }),
   glass: new THREE.MeshStandardMaterial({ color: 0x8fd0e8, roughness: .15, metalness: .2, transparent: true, opacity: .35 }),
   solar: new THREE.MeshStandardMaterial({ color: 0x1a2b45, roughness: .35, metalness: .55, emissive: 0x0b1a33, emissiveIntensity: .2 }),
   ice: new THREE.MeshStandardMaterial({ color: 0x9fe4ff, roughness: .2, metalness: .1, emissive: 0x1d6c86, emissiveIntensity: .35, transparent: true, opacity: .88 }),
   h3: new THREE.MeshStandardMaterial({ color: 0xe8c977, roughness: .8, emissive: 0x5a4210, emissiveIntensity: .3 }),
-  rock: new THREE.MeshStandardMaterial({ color: 0x8d877d, roughness: .95 }),
-  darkrock: new THREE.MeshStandardMaterial({ color: 0x565049, roughness: .95 }),
-  rare: new THREE.MeshStandardMaterial({ color: 0xb28dff, roughness: .4, emissive: 0x3a1d6b, emissiveIntensity: .4 }),
+  rock: new THREE.MeshStandardMaterial({ color: 0x9a958b, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(.85, .85), roughness: .97 }),
+  darkrock: new THREE.MeshStandardMaterial({ color: 0x5c5852, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(.9, .9), roughness: .9, metalness: .14 }),
+  ilmenite: new THREE.MeshStandardMaterial({ color: 0x4d4a4a, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(1, 1), roughness: .62, metalness: .5, emissive: 0x101418, emissiveIntensity: .35 }),
+  basalt: new THREE.MeshStandardMaterial({ color: 0x4a5059, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(.9, .9), roughness: .88 }),
+  anortho: new THREE.MeshStandardMaterial({ color: 0xd6dae0, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(.7, .7), roughness: .93 }),
+  regolith: new THREE.MeshStandardMaterial({ color: 0x9c9a92, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(1.1, 1.1), roughness: 1 }),
+  iceRock: new THREE.MeshPhysicalMaterial({ color: 0x9fe4ff, map: RM.tex, normalMap: RM.nrm, normalScale: new THREE.Vector2(.6, .6), roughness: .18, metalness: .05, clearcoat: .8, emissive: 0x1d6c86, emissiveIntensity: .3, transparent: true, opacity: .9 }),
+  rare: new THREE.MeshStandardMaterial({ color: 0xb28dff, roughness: .28, metalness: .15, emissive: 0x4a2490, emissiveIntensity: .55, map: RM.tex }),
   glow: new THREE.MeshBasicMaterial({ color: 0xffd27a }),
 };
+
+// 不规则岩块：球面细分 + 噪声位移，表面法线为面法线（低多边形岩石质感）
+function boulder(r, seed = 1, detail = 1) {
+  const geo = new THREE.IcosahedronGeometry(r, detail);
+  const pos = geo.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const n = v.clone().normalize();
+    const k = .74 + hash2(n.x * 2.3 + seed, n.y * 2.9 + n.z * 1.7, seed) * .42
+      + fbm(n.x * 2.1 + n.z * 1.3 + seed, n.y * 2.2 - n.x, 3, seed) * .42;
+    v.multiplyScalar(k);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
 
 function box(w, h, d, m, x = 0, y = 0, z = 0) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -95,47 +142,74 @@ function sph(r, m, x = 0, y = 0, z = 0) {
 // ---------- 宇航员 ----------
 function makeAstronaut() {
   const g = new THREE.Group();
-  // 靴子
+  // 靴子（带防滑纹与踝环）
   for (const sx of [-1, 1]) {
-    const boot = box(.24, .13, .38, MAT.dark, sx * .16, .065, .05); g.add(boot);
-    const sole = box(.25, .04, .39, MAT.black, sx * .16, .02, .05); g.add(sole);
+    g.add(box(.24, .13, .38, MAT.dark, sx * .16, .065, .05));
+    g.add(box(.26, .045, .40, MAT.black, sx * .16, .022, .05));
+    g.add(cyl(.135, .135, .05, MAT.metal, 12, sx * .16, .15, 0));
   }
   // 小腿 / 大腿
   const legL = new THREE.Group(); legL.position.set(-.17, .86, 0);
   const legR = new THREE.Group(); legR.position.set(.17, .86, 0);
-  const thigh = (grp) => { const m = cyl(.145, .13, .40, MAT.suit, 12, 0, -.20, 0); grp.add(m); };
+  const thigh = (grp, sx) => {
+    grp.add(cyl(.145, .13, .40, MAT.suit, 12, 0, -.20, 0));
+    grp.add(cyl(.152, .152, .045, MAT.orange, 12, 0, -.06, 0)); // 大腿绑带
+    grp.add(box(.03, .22, .04, sx < 0 ? MAT.orange : MAT.metal, sx * .135, -.22, .04)); // 外侧工具条
+  };
   const shinL = new THREE.Group(); shinL.position.set(0, -.40, 0);
   const shinR = new THREE.Group(); shinR.position.set(0, -.40, 0);
-  thigh(legL); thigh(legR);
-  const shinMesh = (grp) => { const m = cyl(.13, .115, .38, MAT.suitShade, 12, 0, -.19, 0); grp.add(m);
-    const knee = sph(.14, MAT.suit, 0, 0, .02); grp.add(knee); };
+  thigh(legL, -1); thigh(legR, 1);
+  const shinMesh = (grp) => {
+    grp.add(cyl(.125, .115, .38, MAT.suitShade, 12, 0, -.19, 0));
+    grp.add(sph(.14, MAT.suit, 0, 0, .02));                 // 膝部
+    grp.add(box(.20, .07, .05, MAT.dark, 0, .0, .135));      // 护膝
+    grp.add(cyl(.13, .13, .05, MAT.metal, 12, 0, -.36, 0)); // 靴口环
+  };
   shinMesh(shinL); shinMesh(shinR);
   legL.add(shinL); legR.add(shinR); g.add(legL, legR);
   // 躯干
-  const hips = box(.50, .24, .32, MAT.suitShade, 0, .96, 0); g.add(hips);
+  g.add(box(.50, .24, .32, MAT.suitShade, 0, .96, 0));
   const torso = cyl(.275, .315, .56, MAT.suit, 16, 0, 1.30, 0); torso.scale.z = .82; g.add(torso);
+  const waist = cyl(.28, .285, .07, MAT.suitShade, 16, 0, 1.06, 0); waist.scale.z = .84; g.add(waist); // 腰部接环
   const chest = box(.48, .30, .24, MAT.suitShade, 0, 1.46, .09); g.add(chest);
-  const rc = box(.26, .16, .05, MAT.dark, 0, 1.46, .23); g.add(rc);       // 胸前控制盒
+  const rc = box(.26, .16, .05, MAT.dark, 0, 1.46, .23); g.add(rc);
   for (let i = 0; i < 3; i++) g.add(box(.04, .04, .02, MAT.glow, -.08 + i * .08, 1.50, .26));
-  // 生命保障背包
-  const plss = box(.50, .66, .26, MAT.pack, 0, 1.36, -.29); g.add(plss);
+  g.add(box(.10, .05, .02, MAT.orange, .15, 1.41, .26));
+  // 胸前软管（弯管圆环）
+  const hoseGeo = new THREE.TorusGeometry(.12, .028, 6, 14, Math.PI * .9);
+  for (const sx of [-1, 1]) {
+    const h = new THREE.Mesh(hoseGeo, MAT.dark); h.position.set(sx * .23, 1.33, .15); h.rotation.z = sx > 0 ? -.4 : Math.PI + .4; h.rotation.y = sx * .5; g.add(h);
+  }
+  // 生命保障背包（带散热片/气瓶/天线）
+  g.add(box(.50, .66, .26, MAT.pack, 0, 1.36, -.29));
   g.add(box(.54, .10, .30, MAT.dark, 0, 1.70, -.29));
+  g.add(box(.54, .06, .30, MAT.dark, 0, 1.03, -.29));
+  for (let i = 0; i < 3; i++) g.add(box(.34, .025, .03, MAT.suitShade, 0, 1.22 + i * .12, -.435));
   g.add(box(.08, .34, .08, MAT.metal, .17, 1.10, -.44));
   g.add(box(.05, .18, .05, MAT.orange, -.18, 1.24, -.44));
-  // 头盔
+  g.add(cyl(.022, .022, .55, MAT.metal, 6, -.22, 2.0, -.34)); // 背包天线
+  // 头盔（金面罩 + 面罩压环 + 侧耳模块 + 顶部摄像机）
   const helmet = sph(.275, MAT.white, 0, 1.86, .015); g.add(helmet);
-  const visor = new THREE.Mesh(new THREE.SphereGeometry(.252, 24, 16, -1.15, 2.3, .55, 1.15), MAT.visor);
-  visor.position.set(0, 1.86, .03); visor.rotation.x = .08; g.add(visor);
-  g.add(box(.10, .08, .07, MAT.metal, .25, 1.94, .08));   // 头盔灯
-  const beam = sph(.032, MAT.glow, .25, 1.94, .12); g.add(beam);
-  // 手臂
+  const visor = new THREE.Mesh(new THREE.SphereGeometry(.258, 28, 18, -1.22, 2.44, .52, 1.18), MAT.visor);
+  visor.position.set(0, 1.86, .025); visor.rotation.x = .08; g.add(visor);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(.262, .018, 8, 36), MAT.metal);
+  rim.position.set(0, 1.86, .04); rim.rotation.x = .08; g.add(rim);
+  for (const sx of [-1, 1]) { const ear = cyl(.055, .06, .07, MAT.metal, 10, sx * .275, 1.86, .02); ear.rotation.z = Math.PI / 2; g.add(ear); }
+  g.add(box(.10, .08, .07, MAT.metal, .25, 1.99, .08));
+  g.add(sph(.032, MAT.glow, .25, 1.99, .12));
+  g.add(box(.08, .05, .12, MAT.dark, 0, 2.15, .02)); // 顶部相机
+  // 手臂（肩环 + 臂章 + 手套指节）
   const arm = (sx) => {
     const up = new THREE.Group(); up.position.set(sx * .35, 1.60, 0);
-    const seg = cyl(.105, .095, .34, MAT.suit, 12, 0, -.17, 0); up.add(seg);
+    up.add(cyl(.105, .095, .34, MAT.suit, 12, 0, -.17, 0));
     up.add(sph(.115, MAT.suit, 0, 0, 0));
+    up.add(cyl(.112, .112, .04, MAT.suitShade, 12, 0, -.03, 0));
+    up.add(box(.025, .10, .07, sx < 0 ? MAT.orange : MAT.metal, sx * .105, -.15, 0)); // 国旗/任务臂章
     const fore = new THREE.Group(); fore.position.set(0, -.32, 0);
     fore.add(cyl(.095, .085, .30, MAT.suitShade, 12, 0, -.15, 0));
-    fore.add(sph(.10, MAT.orange, 0, -.32, .01));
+    fore.add(cyl(.098, .098, .035, MAT.orange, 12, 0, -.26, 0)); // 腕部环
+    fore.add(sph(.10, MAT.orange, 0, -.32, .01));                 // 手套
+    fore.add(box(.16, .06, .10, MAT.dark, 0, -.36, .06));          // 指节护板
     up.add(fore);
     return { up, fore };
   };
@@ -155,17 +229,29 @@ function makeRover() {
   // 车体
   const body = box(2.35, .50, 1.55, MAT.white, 0, .98, .02); g.add(body);
   g.add(box(2.0, .12, .9, MAT.suitShade, 0, 1.24, -.18));
-  // 座椅（带靠背）
+  g.add(box(.06, .42, 1.4, MAT.orange, -1.19, .96, .02)); // 侧向条纹
+  g.add(box(.06, .42, 1.4, MAT.orange, 1.19, .96, .02));
+  // 座椅（带靠背与安全带）
   for (const sx of [-.55, .55]) {
     g.add(box(.52, .10, .45, MAT.dark, sx, 1.30, .18));
     g.add(box(.52, .46, .08, MAT.dark, sx, 1.54, .40));
+    g.add(box(.07, .42, .02, MAT.orange, sx, 1.52, .445));
   }
   // 仪表台
   g.add(box(.9, .30, .18, MAT.metal, 0, 1.32, -.52));
   g.add(box(.34, .16, .03, MAT.glow, 0, 1.36, -.61));
-  // 前灯
-  g.add(box(.20, .16, .10, MAT.glow, -.72, .98, -.78));
-  g.add(box(.20, .16, .10, MAT.glow, .72, .98, -.78));
+  // 前灯（灯壳 + 透镜）
+  for (const sx of [-.72, .72]) {
+    const rim = cyl(.13, .13, .12, MAT.dark, 12, sx, .98, -.80); rim.rotation.x = Math.PI / 2; g.add(rim);
+    const lens = cyl(.10, .10, .03, MAT.glow, 12, sx, .98, -.865); lens.rotation.x = Math.PI / 2; g.add(lens);
+  }
+  // 前灯真实聚光
+  const lamps = [];
+  for (const sx of [-.72, .72]) {
+    const sl = new THREE.SpotLight(0xfff0d0, 0, 60, .62, .55, 1.25);
+    sl.position.set(sx, .98, -.9); sl.castShadow = false;
+    sl.target.position.set(sx * .6, .1, -14); g.add(sl, sl.target); lamps.push(sl);
+  }
   // 桅杆与相机
   const mast = cyl(.035, .035, 1.5, MAT.metal, 8, .95, 1.85, -.55); g.add(mast);
   g.add(box(.30, .22, .26, MAT.dark, .95, 2.62, -.55));
@@ -178,48 +264,92 @@ function makeRover() {
   g.add(box(1.9, .12, .95, MAT.metal, 0, .88, .92));
   g.add(box(.55, .38, .45, MAT.orange, -.62, 1.10, .92));
   g.add(box(.55, .38, .45, MAT.suitShade, .62, 1.10, .92));
-  // 六轮（带轮毂）
+  // 避障天线与尾部通信杆
+  g.add(cyl(.02, .02, .7, MAT.metal, 5, -1.0, 1.35, .7));
+  g.add(sph(.05, MAT.glow, -1.0, 1.72, .7));
+  // 六轮（轮组：轮胎 + 轮毂，整体可绕 x 轴滚动、可上下悬挂）
   const wheels = [];
   const wr = .47;
   [[-1.02, .86], [0, .92], [1.02, .86]].forEach(([x, z]) => {
     [-1, 1].forEach(sg => {
-      const w = new THREE.Mesh(new THREE.CylinderGeometry(wr, wr, .30, 18), MAT.dark);
-      w.rotation.z = Math.PI / 2; w.position.set(x, wr, z * sg);
-      w.userData.spin = true; wheels.push(w); g.add(w);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(.18, .18, .32, 12), MAT.metal);
-      hub.rotation.z = Math.PI / 2; hub.position.copy(w.position); g.add(hub);
+      const wg = new THREE.Group(); wg.position.set(x, wr, z * sg);
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(wr, wr, .30, 20), MAT.dark);
+      tire.rotation.z = Math.PI / 2; tire.castShadow = true; tire.receiveShadow = true; wg.add(tire);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(.18, .18, .33, 12), MAT.metal);
+      hub.rotation.z = Math.PI / 2; hub.castShadow = true; wg.add(hub);
+      // 胎面花纹条
+      for (let k = 0; k < 6; k++) {
+        const tread = new THREE.Mesh(new THREE.BoxGeometry(.32, .05, .09), MAT.suitShade);
+        const ang = k * Math.PI / 3;
+        tread.position.set(0, Math.cos(ang) * wr, Math.sin(ang) * wr);
+        tread.rotation.x = -ang; wg.add(tread);
+      }
+      wg.userData = { spin: true, lx: x, lz: z * sg, wr };
+      wheels.push(wg); g.add(wg);
       g.add(box(.72, .10, .42, MAT.suitShade, x, wr + .34, z * sg));
+      const axle = cyl(.05, .05, .5, MAT.metal, 6, x, wr + .1, z * sg); axle.rotation.z = Math.PI / 2; g.add(axle);
     });
   });
-  g.userData = { wheels, panel };
+  g.userData = { wheels, panel, lamps };
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  // 模型的车头（车灯/桅杆/仪表台）建在局部 -Z，这里整体转 180°，让车头与行驶方向（局部 +Z）一致
+  const root = new THREE.Group(); root.rotation.y = Math.PI;
+  while (g.children.length) root.add(g.children[0]);
+  g.add(root);
   return g;
 }
 
 // ---------- 着陆器 ----------
 function makeLander() {
   const g = new THREE.Group();
+  // 下降级（八角棱柱 + 金色隔热箔 + 引擎喷管）
   const base = cyl(1.9, 2.1, .5, MAT.gold, 8, 0, .55, 0); g.add(base);
   const body = cyl(1.55, 1.8, 1.35, MAT.metal, 8, 0, 1.45, 0); g.add(body);
   const top = cyl(1.2, 1.45, .55, MAT.gold, 8, 0, 2.35, 0); g.add(top);
+  for (let i = 0; i < 8; i++) { // 棱线加强筋
+    const a = i * Math.PI / 4 + Math.PI / 8;
+    g.add(box(.09, 1.3, .09, MAT.gold, Math.cos(a) * 1.72, 1.45, Math.sin(a) * 1.72));
+  }
+  const bell = new THREE.Mesh(new THREE.CylinderGeometry(.42, .82, .85, 18, 1, true), new THREE.MeshStandardMaterial({ color: 0x2e3138, roughness: .45, metalness: .85, side: THREE.DoubleSide }));
+  bell.position.set(0, .12, 0); g.add(bell);
+  g.add(cyl(.30, .30, .28, MAT.dark, 12, 0, .62, 0));
+  // RCS 姿控推力器（下降级四角）
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + i * Math.PI / 2;
+    const rcs = box(.28, .22, .28, MAT.dark, Math.cos(a) * 1.95, 2.02, Math.sin(a) * 1.95); g.add(rcs);
+    const noz = cyl(.05, .07, .18, MAT.metal, 6, Math.cos(a) * 2.14, 2.02, Math.sin(a) * 2.14); noz.rotation.z = Math.PI / 2 * Math.cos(a); noz.rotation.x = -Math.PI / 2 * Math.sin(a); g.add(noz);
+  }
   // 上升级
   const cab = box(1.5, 1.15, 1.5, MAT.white, 0, 3.0, 0); g.add(cab);
   const windowM = box(1.1, .5, .06, MAT.visor, 0, 3.18, .75); g.add(windowM);
+  const winL = box(.06, .42, .8, MAT.visor, .76, 3.18, .05); g.add(winL);
+  const winR = box(.06, .42, .8, MAT.visor, -.76, 3.18, .05); g.add(winR);
   g.add(box(.9, .18, .9, MAT.metal, 0, 3.7, 0));
-  // 腿
+  g.add(cyl(.05, .05, 1.1, MAT.metal, 6, .42, 4.2, -.35)); // 顶部 S 波段天线杆
+  const sband = new THREE.Mesh(new THREE.SphereGeometry(.28, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), MAT.white);
+  sband.rotation.x = -1.2; sband.position.set(.9, 4.4, -.75); g.add(sband);
+  g.add(box(.55, .38, .08, MAT.orange, 0, 2.72, .78)); // 舱门装饰
+  // 腿（主支柱 + 副支柱 + 足垫 + 探针）
   for (let i = 0; i < 4; i++) {
     const a = Math.PI / 4 + i * Math.PI / 2;
-    const leg = cyl(.07, .07, 2.2, MAT.metal, 6, Math.cos(a) * 1.7, 1.0, Math.sin(a) * 1.7);
-    leg.rotation.z = Math.cos(a) * .35; leg.rotation.x = -Math.sin(a) * .35; g.add(leg);
-    g.add(cyl(.30, .34, .12, MAT.gold, 10, Math.cos(a) * 2.35, .06, Math.sin(a) * 2.35));
+    const cx = Math.cos(a), cz = Math.sin(a);
+    const leg = cyl(.07, .07, 2.3, MAT.metal, 6, cx * 1.7, .98, cz * 1.7);
+    leg.rotation.z = cx * .35; leg.rotation.x = -cz * .35; g.add(leg);
+    const strut = cyl(.035, .035, 2.0, MAT.metal, 5, cx * 1.0, .62, cz * 1.0);
+    strut.rotation.z = cx * 1.05; strut.rotation.x = -cz * 1.05; g.add(strut);
+    g.add(cyl(.34, .40, .12, MAT.gold, 12, cx * 2.38, .07, cz * 2.38));
+    g.add(cyl(.018, .018, .7, MAT.metal, 5, cx * 2.38, .42, cz * 2.38)); // 月面接触探针
   }
   // 梯子
-  for (let i = 0; i < 5; i++) g.add(box(.5, .05, .05, MAT.metal, .6, .35 + i * .28, 1.55));
-  g.add(box(.06, 1.4, .06, MAT.metal, .35, 1.0, 1.55));
-  g.add(box(.06, 1.4, .06, MAT.metal, .85, 1.0, 1.55));
+  for (let i = 0; i < 7; i++) g.add(box(.5, .045, .05, MAT.metal, .6, .35 + i * .27, 1.62));
+  g.add(box(.055, 1.9, .055, MAT.metal, .35, 1.2, 1.62));
+  g.add(box(.055, 1.9, .055, MAT.metal, .85, 1.2, 1.62));
+  g.add(box(.7, .06, .45, MAT.metal, .6, 2.56, 1.7)); // 舱门平台
   // 天线
-  const dish = new THREE.Mesh(new THREE.SphereGeometry(.55, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), MAT.white);
+  const dish = new THREE.Mesh(new THREE.SphereGeometry(.55, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), MAT.white);
   dish.rotation.x = -1.1; dish.position.set(-1.1, 3.4, -.8); g.add(dish);
+  g.add(cyl(.04, .04, .6, MAT.metal, 5, -1.1, 3.3, -.8));
+  // 国旗
   const flag = new THREE.Group();
   flag.add(cyl(.03, .03, 1.7, MAT.metal, 5, 0, .85, 0));
   flag.add(box(.76, .46, .02, MAT.white, .4, 1.42, 0));
@@ -316,56 +446,69 @@ function makeNode(type, seed = 1) {
   const g = new THREE.Group();
   const cfg = NODE_DATA[type] || NODE_DATA.regolith;
   const rnd = (i) => hash2(seed, i, 7);
+  const rock = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, s = 1) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.scale.setScalar(s);
+    m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
+  };
   if (type === 'ice') {
-    for (let i = 0; i < 5; i++) {
-      const m = new THREE.Mesh(new THREE.ConeGeometry(.28 + rnd(i) * .2, .7 + rnd(i + 3) * .8, 5), MAT.ice);
-      m.position.set((rnd(i + 5) - .5) * 1.7, .3 + rnd(i + 6) * .3, (rnd(i + 7) - .5) * 1.7);
-      m.rotation.set(rnd(i + 8) * .5, rnd(i + 9) * 3, rnd(i + 10) * .5); m.castShadow = true; g.add(m);
+    // 水冰：半透明六棱冰晶簇 + 冰块基质
+    rock(boulder(.95, seed + 1, 1), MAT.iceRock, 0, .3, 0, 0, rnd(1) * 3, 0, 1).scale.y = .55;
+    for (let i = 0; i < 7; i++) {
+      const h = .75 + rnd(i + 3) * 1.05, r = .20 + rnd(i) * .13;
+      const m = rock(new THREE.CylinderGeometry(r * .12, r, h, 6), MAT.ice, (rnd(i + 5) - .5) * 1.7, .35 + h * .38, (rnd(i + 7) - .5) * 1.7, (rnd(i + 8) - .5) * .7, rnd(i + 9) * 3, (rnd(i + 10) - .5) * .7);
     }
-    const light = new THREE.PointLight(0x6fd6ff, .35, 8); light.position.y = 1.0; g.add(light);
+    const light = new THREE.PointLight(0x6fd6ff, .55, 10, 1.6); light.position.y = 1.1; g.add(light);
   } else if (type === 'helium3') {
-    const mound = new THREE.Mesh(new THREE.SphereGeometry(1.15, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), MAT.h3);
-    mound.scale.y = .45; mound.castShadow = true; g.add(mound);
-    for (let i = 0; i < 4; i++) {
-      const c = new THREE.Mesh(new THREE.IcosahedronGeometry(.16, 0), MAT.glow);
-      c.position.set((rnd(i) - .5) * 1.4, .45 + rnd(i + 2) * .25, (rnd(i + 3) - .5) * 1.4); g.add(c);
-    }
-  } else if (type === 'ilmenite') {
+    // 氦-3：月壤鼓包 + 金色矿脉结核
+    const mound = rock(boulder(1.2, seed + 2, 1), MAT.h3, 0, .12, 0, 0, rnd(2) * 3, 0); mound.scale.set(1.15, .5, 1);
     for (let i = 0; i < 6; i++) {
-      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(.34 + rnd(i) * .36, 0), MAT.darkrock);
-      m.position.set((rnd(i + 1) - .5) * 1.8, .18 + rnd(i + 4) * .3, (rnd(i + 5) - .5) * 1.8);
-      m.rotation.set(rnd(i) * 3, rnd(i + 2) * 3, 0); m.castShadow = true; g.add(m);
+      rock(boulder(.16 + rnd(i) * .14, seed + i, 0), MAT.glow, (rnd(i) - .5) * 1.5, .5 + rnd(i + 2) * .28, (rnd(i + 3) - .5) * 1.5, rnd(i) * 3, rnd(i + 4) * 3, 0);
     }
+    const light = new THREE.PointLight(0xffd36b, .32, 8, 1.6); light.position.y = .9; g.add(light);
+  } else if (type === 'ilmenite') {
+    // 钛铁矿：深色金属辉石团块
+    for (let i = 0; i < 8; i++) {
+      const r = .30 + rnd(i) * .34;
+      rock(boulder(r, seed + i * 3, 1), i % 3 === 0 ? MAT.ilmenite : MAT.darkrock, (rnd(i + 1) - .5) * 2.0, r * .55 + rnd(i + 4) * .22, (rnd(i + 5) - .5) * 2.0, rnd(i) * 3, rnd(i + 2) * 3, rnd(i + 6) * 2);
+    }
+    rock(new THREE.TetrahedronGeometry(.16, 0), MAT.metal, .15, .82, -.1, .4, .8, 0); // 金属矿脉露头
   } else if (type === 'sample') {
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 0), MAT.rock);
-    rock.scale.set(1.2, .65, 1); rock.position.y = .4; rock.castShadow = true; g.add(rock);
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(.09, .09, 1.4, 8), MAT.metal);
-    core.rotation.z = .5; core.position.set(.4, .75, .2); g.add(core);
+    // 岩样：大块角砾岩 + 地质岩芯管
+    const r = rock(boulder(1.05, seed + 4, 2), MAT.rock, 0, .46, 0, 0, rnd(3) * 3, 0); r.scale.set(1.22, .72, 1);
+    rock(boulder(.5, seed + 9, 1), MAT.darkrock, .9, .24, .4, .3, 1.2, .2);
+    rock(boulder(.38, seed + 12, 1), MAT.rock, -.85, .2, -.35, .6, .2, .8);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(.085, .085, 1.5, 10), MAT.metal);
+    core.rotation.z = .55; core.rotation.y = .4; core.position.set(.42, .95, .22); core.castShadow = true; g.add(core);
+    rock(new THREE.CylinderGeometry(.11, .11, .16, 10), MAT.orange, .84, 1.24, .22, .2, .4, .55);
   } else if (type === 'basalt') {
-    for (let i = 0; i < 5; i++) {
-      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(.3 + rnd(i) * .3, 0), MAT.darkrock);
-      m.position.set((rnd(i + 1) - .5) * 1.9, .16 + rnd(i + 2) * .22, (rnd(i + 4) - .5) * 1.9);
-      m.rotation.set(rnd(i) * 2, rnd(i + 3) * 3, 0); m.castShadow = true; g.add(m);
+    // 玄武岩：柱状节理岩柱群
+    for (let i = 0; i < 7; i++) {
+      const h = .5 + rnd(i) * .95, r = .2 + rnd(i + 9) * .12;
+      const col = new THREE.CylinderGeometry(r, r * .92, h, 6);
+      rock(col, i % 2 ? MAT.basalt : MAT.darkrock, (rnd(i + 1) - .5) * 2.0, h * .45, (rnd(i + 4) - .5) * 2.0, (rnd(i) - .5) * .28, rnd(i + 3) * 3, (rnd(i + 6) - .5) * .28);
     }
   } else if (type === 'anorthosite') {
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(.85, 0), MAT.rock);
-    rock.scale.set(1.1, .7, 1); rock.position.y = .34; rock.castShadow = true; g.add(rock);
-    for (let i = 0; i < 4; i++) {
-      const s2 = new THREE.Mesh(new THREE.TetrahedronGeometry(.22, 0), MAT.rock);
-      s2.position.set((rnd(i) - .5) * 2.0, .2 + rnd(i + 2) * .2, (rnd(i + 3) - .5) * 2.0); g.add(s2);
+    // 斜长岩：浅色高地岩块
+    const r = rock(boulder(.9, seed + 6, 2), MAT.anortho, 0, .36, 0, 0, rnd(2) * 3, 0); r.scale.set(1.12, .7, 1);
+    for (let i = 0; i < 5; i++) {
+      const s2 = .18 + rnd(i) * .22;
+      rock(boulder(s2, seed + i, 0), MAT.anortho, (rnd(i) - .5) * 2.1, s2 * .5 + .05, (rnd(i + 3) - .5) * 2.1, rnd(i) * 2, rnd(i + 1) * 3, 0);
     }
   } else if (type === 'rareEarth') {
-    for (let i = 0; i < 5; i++) {
-      const m = new THREE.Mesh(new THREE.OctahedronGeometry(.22 + rnd(i) * .2, 0), MAT.rare);
-      m.position.set((rnd(i + 1) - .5) * 1.5, .3 + rnd(i + 2) * .5, (rnd(i + 3) - .5) * 1.5);
-      m.rotation.set(rnd(i) * 2, rnd(i + 4) * 3, 0); m.castShadow = true; g.add(m);
+    // 稀土：暗色基质 + 紫色晶簇
+    rock(boulder(.85, seed + 8, 1), MAT.darkrock, 0, .2, 0, 0, rnd(1) * 3, 0);
+    for (let i = 0; i < 7; i++) {
+      const s = .22 + rnd(i) * .22;
+      const geo = i % 2 ? new THREE.OctahedronGeometry(s, 0) : new THREE.CylinderGeometry(s * .2, s * .8, s * 3.4, 6);
+      rock(geo, MAT.rare, (rnd(i + 1) - .5) * 1.5, .34 + rnd(i + 2) * .55, (rnd(i + 3) - .5) * 1.5, rnd(i) * 2, rnd(i + 4) * 3, rnd(i) * .8);
     }
+    const light = new THREE.PointLight(0xb28dff, .38, 8, 1.6); light.position.y = 1.0; g.add(light);
   } else {
-    const mound = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), MAT.rock);
-    mound.scale.y = .32; mound.castShadow = true; g.add(mound);
-    for (let i = 0; i < 3; i++) {
-      const s = new THREE.Mesh(new THREE.DodecahedronGeometry(.12, 0), MAT.darkrock);
-      s.position.set((rnd(i) - .5) * 1.2, .3, (rnd(i + 1) - .5) * 1.2); g.add(s);
+    // 月壤：松散土丘 + 碎屑
+    const mound = rock(boulder(1.08, seed + 5, 1), MAT.regolith, 0, 0, 0, 0, rnd(1) * 3, 0); mound.scale.y = .36;
+    for (let i = 0; i < 4; i++) {
+      const s = .12 + rnd(i) * .12;
+      rock(boulder(s, seed + i * 2, 0), MAT.darkrock, (rnd(i) - .5) * 1.5, s * .6 + .05, (rnd(i + 1) - .5) * 1.5, rnd(i) * 2, rnd(i + 2) * 3, 0);
     }
   }
   const ring = new THREE.Mesh(new THREE.RingGeometry(1.45, 1.55, 28), new THREE.MeshBasicMaterial({ color: cfg.color, transparent: true, opacity: .0, side: THREE.DoubleSide }));
@@ -434,6 +577,82 @@ export class World {
 
 
   // ===== 真实星空 / 天体 =====
+  // 点星：按星等/色温着色的真实点源，叠加在银河底图之上，任意 FOV 都保持圆形锐利
+  makeStarPoints(n = 7000, radius = 13500) {
+    const R2D = 180 / Math.PI, D2R = Math.PI / 180;
+    const ra = new Float32Array(n), dec = new Float32Array(n), size = new Float32Array(n), col = new Float32Array(n * 3);
+    // 银道坐标系 → 赤道坐标（北银极 RA 192.86°, Dec +27.13°；银心方向 RA 266.4°, Dec -28.94°）
+    const ngp = new THREE.Vector3(Math.cos(27.13 * D2R) * Math.cos(192.86 * D2R), Math.sin(27.13 * D2R), Math.cos(27.13 * D2R) * Math.sin(192.86 * D2R));
+    const gc = new THREE.Vector3(Math.cos(-28.94 * D2R) * Math.cos(266.4 * D2R), Math.sin(-28.94 * D2R), Math.cos(-28.94 * D2R) * Math.sin(266.4 * D2R));
+    const e1 = gc.clone().sub(ngp.clone().multiplyScalar(gc.dot(ngp))).normalize();
+    const e2 = new THREE.Vector3().crossVectors(ngp, e1).normalize();
+    // 色温分布（蓝白 / 白 / 黄白 / 橙 / 红白）
+    const PALETTE = [[.66, .78, 1], [.82, .88, 1], [.96, .95, .90], [1, .93, .78], [1, .80, .60], [1, .66, .52]];
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      let x, y, z;
+      if (i < n * .42) {
+        // 银河带：银纬集中 ±10°，银经均匀（银心方向更密）
+        const l = Math.random() * Math.PI * 2, b = (Math.random() + Math.random() + Math.random() - 1.5) * .16;
+        tmp.copy(e1).multiplyScalar(Math.cos(b) * Math.cos(l)).addScaledVector(e2, Math.cos(b) * Math.sin(l)).addScaledVector(ngp, Math.sin(b));
+        x = tmp.x; y = tmp.y; z = tmp.z;
+      } else {
+        const th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
+        x = Math.sin(ph) * Math.cos(th); y = Math.cos(ph); z = Math.sin(ph) * Math.sin(th);
+      }
+      ra[i] = Math.atan2(z, x); dec[i] = Math.asin(Math.max(-1, Math.min(1, y)));
+      // 星等：暗星占多数，少量亮星
+      const u = Math.random();
+      const mag = 6.4 - 5.6 * Math.pow(u, 2.6);           // 约 0.8 ~ 6.4 等
+      const px = Math.max(.85, Math.min(5.2, 1.05 + (6.4 - mag) * .95));
+      size[i] = px;
+      const m = mag < 2.2 ? .42 : (mag < 4 ? .72 : 1.0);
+      let ci;
+      const t = Math.random();
+      ci = t < .12 ? 0 : t < .34 ? 1 : t < .68 ? 2 : t < .86 ? 3 : t < .96 ? 4 : 5;
+      const p = PALETTE[ci], bright = m * (mag < 2.2 ? 1.0 : .82);
+      col[i * 3] = p[0] * bright; col[i * 3 + 1] = p[1] * bright; col[i * 3 + 2] = p[2] * bright;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uScale: { value: 1 } },
+      vertexShader: `attribute float aSize; attribute vec3 aColor; varying vec3 vCol; uniform float uScale;
+        void main(){ vCol = aColor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale; }`,
+      fragmentShader: `varying vec3 vCol;
+        void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d); if (r > 0.5) discard; float a = smoothstep(0.5, 0.05, r); gl_FragColor = vec4(vCol, a); }`,
+      transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending
+    });
+    const pts = new THREE.Points(g, mat);
+    pts.frustumCulled = false; pts.renderOrder = -900;
+    pts.userData = { ra, dec, size, radius };
+    this.starData = pts.userData;
+    this._starH = null;
+    return pts;
+  }
+
+  // 按当地恒星时把点星旋转到地平坐标（与行星使用同一 altAz，保证相对位置真实）
+  updateStarPoints(Hs) {
+    const pts = this.stars, d = pts && pts.userData; if (!d || !this.skyBase || !this.site) return;
+    const H0 = Hs + this.skyBase.sun.ra;
+    if (this._starH != null) { let dH = Math.abs(H0 - this._starH) % (Math.PI * 2); if (dH > Math.PI) dH = Math.PI * 2 - dH; if (dH < .0012) return; }
+    this._starH = H0;
+    const { ra, dec, radius } = d, n = ra.length;
+    const pos = pts.geometry.attributes.position.array, phi = this.site.lat * Math.PI / 180;
+    const sp = Math.sin(phi), cp = Math.cos(phi);
+    for (let i = 0; i < n; i++) {
+      const H = H0 - ra[i], sd = Math.sin(dec[i]), cd = Math.cos(dec[i]);
+      const sinAlt = sd * sp + cd * cp * Math.cos(H);
+      const alt = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+      const east = -cd * Math.sin(H), north = sd * cp - cd * Math.cos(H) * sp;
+      const az = Math.atan2(east, north), ce = Math.cos(alt);
+      pos[i * 3] = Math.sin(az) * ce * radius; pos[i * 3 + 1] = Math.sin(alt) * radius; pos[i * 3 + 2] = Math.cos(az) * ce * radius;
+    }
+    pts.geometry.attributes.position.needsUpdate = true;
+  }
+
   makeStarSky(radius = 2500) {
     const tex = new THREE.TextureLoader().load('assets/starmap.jpg');
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -653,9 +872,10 @@ export class World {
     this.skyGroup.add(sunGroup);
   }
 
+  simNowMs() { return Date.now() + (this.simOffsetMs || 0); }
   refreshOrbit() {
     if (!this.epochDays) return;
-    const days = this.realSky ? daysSinceJ2000(new Date()) : this.epochDays + (this.orbitDays || 0);
+    const days = this.realSky ? daysSinceJ2000(new Date(this.simNowMs())) : this.epochDays + (this.orbitDays || 0);
     const v = skyView(days);
     this.skyBase = v;
     (this.skyBodies || []).forEach(b => {
@@ -691,13 +911,20 @@ export class World {
   updateSky(dt) {
     if (!this.skyGroup || !this.playerPos) return;
     this.stepOrbit(dt);
-    if (this.stars && !this.skyViewTarget) this.stars.visible = (this.camera.fov || 62) > 28;
+    const fov = this.camera.fov || 62;
+    if (this.starMap) this.starMap.visible = fov > 28 && !!(this.stars && this.stars.visible) && !this.skyViewTarget;
+    if (this.stars) {
+      // 点星分辨率随像素比缩放，窄视场/远摄时也保持 1px 级锐利
+      const pr = this.renderer && this.renderer.getPixelRatio ? this.renderer.getPixelRatio() : 1;
+      this.stars.material.uniforms.uScale.value = Math.max(1, pr);
+    }
     this.skyGroup.position.copy(this.playerPos);
     const az0 = this.sunAz || 0;
     if (this.skyYaw == null) this.skyYaw = (this.camYaw || 0) + .45 - (az0 + Math.PI);
     for (const b of this.skyBodies || []) {
       const phase = Number.isFinite(this.timePhase) ? this.timePhase : .36;
       const Hs = (phase * 24 - 12) * 15 * Math.PI / 180;
+      if (b.id === (this.skyBodies[0] && this.skyBodies[0].id)) this.updateStarPoints(Hs);
       const A = altAz(b.ra, b.dec, this.site.lat, Hs + this.skyBase.sun.ra - b.ra);
       const az = A.az, el = A.alt;
       const ce = Math.cos(el);
@@ -779,9 +1006,13 @@ export class World {
     this.headlamp = new THREE.SpotLight(0xfff2d6, 0, 60, .55, .45, 1.2);
     this.headlamp.castShadow = false; scene.add(this.headlamp, this.headlamp.target);
 
-    // 星空与天体（真实星空贴图 + NASA 行星模型）
+    // 星空与天体（银河底图 + 真实点星 + NASA 行星模型）
     this.skyGroup = new THREE.Group(); scene.add(this.skyGroup);
-    this.stars = this.makeStarSky(14000); this.skyGroup.add(this.stars);
+    this.starMap = this.makeStarSky(14000); this.skyGroup.add(this.starMap);
+    this.stars = this.makeStarPoints(7000, 13500); this.skyGroup.add(this.stars);
+    this.starMap.visible = false; this._starH = null;
+    this.simOffsetMs = this.simOffsetMs || 0;
+    this.ghost = null; this.ghostMat = null;
     this.earth = null;
     this.sunDisc = null;
     await this.ensureSkyAssets();
@@ -1118,13 +1349,6 @@ export class World {
     this.dustLife = this.dustLife || [];
   }
 
-  addFootprint(x, y, z, yaw) {
-    const m = new THREE.Mesh(new THREE.CircleGeometry(.16, 12), new THREE.MeshBasicMaterial({ color: 0x22252a, transparent: true, opacity: .55, depthWrite: false }));
-    m.rotation.x = -Math.PI / 2; m.position.set(x, y + .02, z);
-    this.scene.add(m); this.footprints.push(m);
-    if (this.footprints.length > 160) { const old = this.footprints.shift(); this.scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
-  }
-
   addBuilding(type, x, z, rot = 0) {
     const obj = makeBuilding(type);
     const y = this.heightAt(x, z);
@@ -1141,8 +1365,44 @@ export class World {
     const y = this.heightAt(x, z);
     obj.position.set(x, y, z); obj.rotation.y = rot;
     this.scene.add(obj);
-    this.rover = { obj, x, z, rot, entered: false };
+    this.rover = { obj, x, z, rot, entered: false, speed: 0, steer: 0 };
     return this.rover;
+  }
+
+  // 建造预览：半透明幽灵模型，绿色可放 / 红色不可放
+  createGhost(type) {
+    this.removeGhost();
+    const g = makeBuilding(type);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x6effa8, transparent: true, opacity: .5, depthWrite: false, toneMapped: false });
+    g.traverse(o => {
+      if (o.isLight) { o.intensity = 0; o.visible = false; }
+      if (o.isMesh) { o.material = mat; o.castShadow = false; o.receiveShadow = false; }
+    });
+    this.ghost = g; this.ghostMat = mat; g.renderOrder = 5;
+    this.scene.add(g);
+    return g;
+  }
+  removeGhost() {
+    if (!this.ghost) return;
+    this.scene.remove(this.ghost);
+    this.ghost.traverse(o => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+    if (this.ghostMat) this.ghostMat.dispose();
+    this.ghost = null; this.ghostMat = null;
+  }
+
+  // 距离下一次月出（太阳高度 > +1.1°）还有多少毫秒；已处于月昼返回 0
+  timeToSunrise() {
+    const sb = this.skyBase; if (!sb || !this.site) return 0;
+    const lat = this.site.lat * Math.PI / 180, dec = sb.sun.dec;
+    const H0 = ((Number.isFinite(this.timePhase) ? this.timePhase : .4) * 24 - 12) * 15 * Math.PI / 180;
+    const f = H => Math.sin(dec) * Math.sin(lat) + Math.cos(dec) * Math.cos(lat) * Math.cos(H);
+    if (f(H0) > 0.02) return 0;
+    const step = .02; // ≈ 4.6 分钟恒星时
+    const radPerHour = Math.PI / 12;
+    for (let k = 1; k < 14000; k++) {
+      if (f(H0 + k * step) > 0.02) return k * step / radPerHour * 3600000;
+    }
+    return 0;
   }
 
   scanPulse(x, z) {
@@ -1178,7 +1438,8 @@ export class World {
   setTimePhase(phase) {
     // phase 0..1；0.25 = 正午
     if (this.realSky && this.site) {
-      const now = new Date();
+      // 默认 ts=1 时严格跟随设备真实 UTC；作弊器时间倍速/休眠通过 simOffsetMs 推进模拟时刻
+      const now = new Date(this.simNowMs());
       const utcH = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
       const localH = utcH + (this.site.lon || 0) / 15;
       phase = (((localH + 12) % 24 + 24) % 24) / 24;

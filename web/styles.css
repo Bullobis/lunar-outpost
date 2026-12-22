@@ -418,3 +418,49 @@ small{color:var(--dim);font-size:12px;letter-spacing:.06em}
   text-shadow:0 1px 4px rgba(0,0,0,.9);white-space:nowrap;pointer-events:none;z-index:0}
 .map-feature{opacity:.4;font-size:9px}
 .pin .lbl{font-size:8.5px;background:rgba(3,6,9,.55);border-color:rgba(255,255,255,.06)}
+
+/* ===== v3.0 优化：目标面板折叠 / 方向指引 / 建造条 / 设置 / 休眠黑场 ===== */
+.obj-tools{display:flex;gap:5px}
+.obj-cur{font-size:12.5px;line-height:1.5;color:#eef3f9}
+.obj-cur b{display:block;font-weight:600;color:#ffe0a3;font-size:12.5px;letter-spacing:.02em}
+.obj-cur span{font:10px/1.7 ui-monospace,monospace;color:#8b98a4;letter-spacing:.04em}
+.objectives:not(.open) #objList{display:none}
+.objectives.open{width:270px}
+.objectives.open #objList{display:block;margin-top:7px}
+#objList li.cur{color:#ffe0a3;font-weight:500}
+#objList li.cur::marker{color:var(--amber)}
+#btnObjToggle{color:#ffcf8a;border-color:rgba(255,181,69,.3)}
+
+.waypoint{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:6;will-change:transform}
+.waypoint i{position:absolute;left:-15px;top:-15px;width:30px;height:30px;display:block;transform-origin:15px 15px;
+  filter:drop-shadow(0 0 6px rgba(255,181,69,.75))}
+.waypoint i::before{content:"";position:absolute;left:8px;top:0;border:7px solid transparent;border-top:12px solid #ffb545}
+.waypoint i::after{content:"";position:absolute;left:5px;top:11px;width:20px;height:3px;border-radius:2px;background:rgba(255,181,69,.85)}
+.waypoint span{position:absolute;left:20px;top:-11px;white-space:nowrap;font-size:11px;letter-spacing:.04em;color:#ffe2b0;
+  background:rgba(6,9,13,.74);border:1px solid rgba(255,181,69,.28);padding:3px 8px;border-radius:7px}
+.waypoint.hidden{display:none}
+
+#placeBar{position:fixed;left:50%;bottom:max(124px,calc(112px + var(--safe)));transform:translateX(-50%);z-index:31;display:flex;gap:8px;align-items:center;
+  background:rgba(7,10,14,.84);border:1px solid rgba(255,255,255,.14);padding:8px 10px;border-radius:16px;backdrop-filter:blur(9px);-webkit-backdrop-filter:blur(9px)}
+#placeBar.hidden{display:none}
+.pbtn{min-width:84px;padding:8px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);display:flex;flex-direction:column;align-items:center;gap:2px}
+.pbtn b{font-size:12.5px;font-weight:500;letter-spacing:.04em}
+.pbtn i{font:9px/1 ui-monospace,monospace;color:#7f8c99;letter-spacing:.06em;font-style:normal}
+.pbtn.ok{border-color:rgba(110,255,168,.5);background:rgba(110,255,168,.12);color:#c8ffe0}
+.pbtn.cancel{border-color:rgba(255,107,94,.4);color:#ffb3aa}
+.pbtn:active{transform:scale(.97)}
+#hud.sky #placeBar{display:none}
+
+#fade{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .45s ease;z-index:70}
+#fade.on{opacity:1}
+
+.set-inp{background:#060a0e;border:1px solid #24313d;border-radius:8px;color:#eaf4ff;padding:8px 10px;font-size:12.5px;max-width:62%}
+.set-range{width:min(170px,44%);accent-color:#ffb545}
+.setting-row{gap:12px;flex-wrap:wrap}
+.setting-row span{display:flex;align-items:baseline;gap:8px}
+.setting-row b{font:500 12px/1 ui-monospace,monospace;color:#ffe0a3}
+
+/* 按钮/面板透明度（设置项） */
+#hud .panel,#hud .act,#hud .chip,#hud .stick-zone,#hud .site-tag,#hud .pbtn{opacity:var(--ui-op,1)}
+#placeBar{opacity:var(--ui-op,1)}
+/* 月球车图标在驾驶时提示 */

@@ -33,6 +33,7 @@
     <div class="menu-actions">
       <button id="btnNew" class="btn primary">开始任务</button>
       <button id="btnContinue" class="btn">继续存档</button>
+      <button id="btnSettings" class="btn">设置</button>
       <button id="btnCredits" class="btn ghost">数据与致谢</button>
     </div>
     <div class="menu-foot"><span class="dot"></span> 拖动月球查看 · 数据全部离线内嵌</div>
@@ -89,13 +90,15 @@
       <div class="clock-main" id="clockMain">T+ 00:00:00</div>
       <div class="clock-sub"><span id="phaseTag" class="tag day">月昼</span><span id="sunElev">太阳高度 +12°</span></div>
     </div>
-    <div class="objectives panel">
-      <div class="obj-head"><span>任务目标</span><button id="btnLog" class="mini">日志</button></div>
+    <div class="objectives panel" id="objectives">
+      <div class="obj-head"><span>任务目标</span><span class="obj-tools"><button id="btnObjToggle" class="mini">展开</button><button id="btnLog" class="mini">日志</button></span></div>
+      <div class="obj-cur" id="objCur">—</div>
       <ol id="objList"></ol>
     </div>
   </div>
 
   <div class="hud-mid">
+    <div class="waypoint hidden" id="waypoint"><i></i><span id="waypointLabel"></span></div>
     <div class="site-tag panel" id="siteTag">静海基地 · 0.67°N 23.47°E</div>
     <div class="crosshair" id="crosshair"><i></i></div>
     <div class="scan-ring" id="scanRing"></div>
@@ -130,6 +133,15 @@
 
   <div class="quick" id="quick"></div>
 </div>
+
+<!-- 建造预览控制条 -->
+<div id="placeBar" class="hidden">
+  <button class="pbtn" id="placeRot"><b>旋转 45°</b><i>R</i></button>
+  <button class="pbtn ok" id="placeOk"><b>确认放置</b><i>ENTER</i></button>
+  <button class="pbtn cancel" id="placeCancel"><b>取消</b><i>ESC</i></button>
+</div>
+<!-- 休眠黑场 -->
+<div id="fade"></div>
 
 <!-- 通用面板 -->
 <div id="panel" class="overlay hidden">

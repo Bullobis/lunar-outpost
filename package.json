@@ -1,13 +1,15 @@
 {
   "name": "lunar-outpost",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "private": true,
   "description": "月面前哨 — 基于 NASA 公开数据的月球探索游戏（WebGL + Android WebView）",
   "license": "MIT",
   "scripts": {
     "build": "bash scripts/build-web.sh",
     "build:apk": "bash scripts/build-apk.sh",
-    "serve": "python3 -m http.server 8080 --directory web"
+    "serve": "python3 -m http.server 8080 --directory web",
+    "test": "node tests/e2e.js",
+    "shots": "node tests/screenshots.js"
   },
   "dependencies": {
     "three": "0.160.0"
