@@ -1,0 +1,10 @@
+# dependencies / build outputs
+node_modules/
+dist/
+android/build/
+android/assets/
+android/*.keystore
+android/*.apk
+android/*.idsig
+*.log
+.DS_Store

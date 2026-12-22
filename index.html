@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#05070a">
+<title>月面前哨 · Lunar Outpost</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<!-- 启动 -->
+<div id="boot" class="overlay">
+  <div class="boot-inner">
+    <div class="boot-mark">LO</div>
+    <div class="boot-title">月面前哨</div>
+    <div class="boot-sub">正在装载 NASA 月球模型与 SLDEM 高程数据</div>
+    <div class="boot-bar"><i id="bootBar"></i></div>
+    <div class="boot-log" id="bootLog">初始化渲染器…</div>
+  </div>
+</div>
+
+<!-- 主菜单 -->
+<div id="menu" class="screen hidden">
+  <div class="menu-grad"></div>
+  <div class="brand">
+    <div class="brand-kicker">LUNAR OUTPOST · ARTEMIS ERA</div>
+    <h1>月面前哨</h1>
+    <div class="brand-cn">在真实的月面上，活下去。</div>
+    <p class="brand-desc">NASA LRO 月面高程 · LROC 彩色影像 · NASA 官方月球 3D 模型。选择一处真实着陆区，建立前哨站，熬过月夜。</p>
+    <div class="menu-actions">
+      <button id="btnNew" class="btn primary">开始任务</button>
+      <button id="btnContinue" class="btn">继续存档</button>
+      <button id="btnSettings" class="btn">设置</button>
+      <button id="btnCredits" class="btn ghost">数据与致谢</button>
+    </div>
+    <div class="menu-foot"><span class="dot"></span> 拖动月球查看 · 数据全部离线内嵌</div>
+  </div>
+  <div class="menu-side">
+    <div class="readout"><span>MODEL</span> NASA SVS · moon_small.glb</div>
+    <div class="readout"><span>TERRAIN</span> SLDEM2015 · 59 m/px</span></div>
+  </div>
+</div>
+
+
+<!-- 太阳系 -->
+<div id="skyNav" class="hidden"></div>
+<div id="skyBar" class="hidden"><button id="skyBack" class="btn small">← 返回月面</button><span>抬头仰望 · 拖动环视 · 八大行星</span></div>
+<!-- 着陆区选择 -->
+<div id="map" class="screen hidden">
+  <header class="screen-head">
+    <button id="mapBack" class="btn icon">←</button>
+    <div><h2>选择着陆区</h2><small>真实月面坐标 · 拖动查看</small></div>
+    <div class="map-legend"><b class="lg nasa"></b>NASA <b class="lg cnsa"></b>CNSA <b class="lg geo"></b>地貌</div>
+  </header>
+  <div class="map-body">
+    <div class="map-stage">
+      <div class="map-frame">
+        <div id="mapZoom" class="map-zoom">
+          <img id="mapImg" src="assets/moon_map.jpg" alt="NASA LROC 月球彩色影像">
+          <div id="pins"></div>
+          <div class="map-grid"></div>
+        </div>
+        <div class="zoom-ctl">
+          <button id="mapZin" aria-label="放大">＋</button>
+          <button id="mapZreset">1×</button>
+          <button id="mapZout" aria-label="缩小">－</button>
+        </div>
+        <div class="zoom-hint">双指缩放 · 拖动查看</div>
+      </div>
+    </div>
+    <aside class="site-card" id="siteCard">
+      <div class="sc-empty">选择一个着陆点</div>
+    </aside>
+  </div>
+</div>
+
+<!-- 地表 HUD -->
+<div id="hud" class="hidden">
+  <div class="hud-top">
+    <div class="vitals panel">
+      <div class="vital"><label>O₂</label><div class="bar o2"><i id="barO2"></i></div><span id="valO2">100%</span></div>
+      <div class="vital"><label>电能</label><div class="bar pw"><i id="barPw"></i></div><span id="valPw">100%</span></div>
+      <div class="vital"><label>外温</label><div class="bar tp"><i id="barTp"></i></div><span id="valTp">21°C</span></div>
+      <div class="vital"><label>服损</label><div class="bar dg"><i id="barDg"></i></div><span id="valDg">100%</span></div>
+    </div>
+    <div class="clock panel">
+      <div class="clock-main" id="clockMain">T+ 00:00:00</div>
+      <div class="clock-sub"><span id="phaseTag" class="tag day">月昼</span><span id="sunElev">太阳高度 +12°</span></div>
+    </div>
+    <div class="objectives panel" id="objectives">
+      <div class="obj-head"><span>任务目标</span><span class="obj-tools"><button id="btnObjToggle" class="mini">展开</button><button id="btnLog" class="mini">日志</button></span></div>
+      <div class="obj-cur" id="objCur">—</div>
+      <ol id="objList"></ol>
+    </div>
+  </div>
+
+  <div class="hud-mid">
+    <div class="waypoint hidden" id="waypoint"><i></i><span id="waypointLabel"></span></div>
+    <div class="site-tag panel" id="siteTag">静海基地 · 0.67°N 23.47°E</div>
+    <div class="crosshair" id="crosshair"><i></i></div>
+    <div class="scan-ring" id="scanRing"></div>
+    <div class="prompt" id="prompt"></div>
+    <div class="toast-wrap" id="toastWrap"></div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="stick-zone">
+      <div class="stick" id="stick"><div class="stick-knob" id="stickKnob"></div></div>
+      <div class="stick-label">移动</div>
+    </div>
+    <div class="act-left">
+      <button class="act" id="btnJump"><b>跳</b><i>SPACE</i></button>
+      <button class="act" id="btnJet"><b>推进</b><i>F</i></button>
+      <button class="act small" id="btnSprint"><b>疾行</b><i>SHIFT</i></button>
+    </div>
+    <div class="act-right">
+      <button class="act" id="btnScan"><b>扫描</b><i>Q</i></button>
+      <button class="act primary-act" id="btnGrab"><b>采集</b><i>E</i></button>
+      <button class="act" id="btnBuild"><b>建造</b><i>B</i></button>
+    </div>
+    <div class="act-top">
+      <button class="chip" id="btnBag">背包 <b id="bagCount">0</b></button>
+      <button class="chip" id="btnCraft">合成</button>
+      <button class="chip" id="btnMap">地图</button>
+      <button class="chip" id="btnView">视角</button><button class="chip" id="btnSkyView">仰望</button>
+      <button class="chip" id="btnLight">头灯</button>
+      <button class="chip" id="btnPause">Ⅱ</button>
+    </div>
+  </div>
+
+  <div class="quick" id="quick"></div>
+</div>
+
+<!-- 建造预览控制条 -->
+<div id="placeBar" class="hidden">
+  <button class="pbtn" id="placeRot"><b>旋转 45°</b><i>R</i></button>
+  <button class="pbtn ok" id="placeOk"><b>确认放置</b><i>ENTER</i></button>
+  <button class="pbtn cancel" id="placeCancel"><b>取消</b><i>ESC</i></button>
+</div>
+<!-- 休眠黑场 -->
+<div id="fade"></div>
+
+<!-- 通用面板 -->
+<div id="panel" class="overlay hidden">
+  <div class="sheet">
+    <header class="sheet-head">
+      <h2 id="panelTitle">背包</h2>
+      <div id="panelMeta"></div>
+      <button id="panelClose" class="btn icon">✕</button>
+    </header>
+    <div id="panelBody" class="sheet-body"></div>
+    <footer id="panelFoot" class="sheet-foot"></footer>
+  </div>
+</div>
+
+<!-- 交互请求 -->
+<div id="modal" class="overlay hidden">
+  <div class="modal-card">
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody"></div>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<script src="bundle.js"></script>
+</body>
+</html>
